@@ -1,1 +1,6 @@
-/datos/mapbiomas_col3/
+/datos/mapbiomas_col3/*
+!/datos/mapbiomas_col3/.gitkeep
+/datos/ideam_bosque_no_bosque/*
+!/datos/ideam_bosque_no_bosque/.gitkeep
+/datos/processed/
+/datos/replacement_staging/
