@@ -64,8 +64,9 @@ para conservar una cuadrícula común entre fechas. Para un análisis propio,
 utiliza mapas de la misma colección y verifica que sus categorías, proyección,
 resolución, extensión y alineación de celdas sean compatibles.
 
-El archivo `.gitignore` excluye `datos/`, por lo que estos rásteres y los
-resultados generados se mantienen localmente y no se incluyen en Git.
+El archivo `.gitignore` excluye únicamente `datos/mapbiomas_col3/`, donde están
+los GeoTIFF y resultados generados. El archivo `datos/.gitkeep` conserva la
+carpeta `datos/` en Git sin incluir esos archivos pesados.
 
 ## Ejecutar
 
