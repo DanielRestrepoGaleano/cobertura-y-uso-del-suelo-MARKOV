@@ -8,10 +8,12 @@ import numpy as np
 from terrset_ca_markov import (
     AnalysisJob,
     create_mapbiomas_class_mapping,
+    find_ideam_change_test_window,
     find_ideam_test_window,
     find_mapbiomas_test_window,
     idrisi_raster_needs_import,
     normalize_idrisi_reference,
+    parse_ideam_change_archive_name,
     reclassify_ideam_annual_values,
     reclassify_ideam_change_values,
     reclassify_mapbiomas_values,
@@ -98,6 +100,46 @@ class IdeamWindowSelectionTests(unittest.TestCase):
         )
 
         self.assertEqual(window, Window(0, 2, 2, 2))
+
+
+class IdeamChangeArchiveTests(unittest.TestCase):
+    def test_parses_change_archive_interval(self):
+        archive = Path("Cambio_Cobertura_Bosque_No_Bosque_2010_2012.zip")
+
+        self.assertEqual(parse_ideam_change_archive_name(archive), (2010, 2012))
+
+    def test_rejects_duplicate_download_suffix(self):
+        archive = Path(
+            "Cambio_Cobertura_Bosque_No_Bosque_2014_2015 (1).zip"
+        )
+
+        with self.assertRaisesRegex(ValueError, "nombre del archivo"):
+            parse_ideam_change_archive_name(archive)
+
+    def test_finds_common_window_with_both_states_for_each_change_map(self):
+        from rasterio.windows import Window
+
+        class Dataset:
+            width = 6
+            height = 6
+
+            def __init__(self):
+                self.values = np.ones((6, 6), dtype=np.uint8)
+                self.values[2:4, 2:4] = [[1, 2], [4, 5]]
+
+            def read(self, band, window):
+                row = int(window.row_off)
+                col = int(window.col_off)
+                height = int(window.height)
+                width = int(window.width)
+                return self.values[row : row + height, col : col + width]
+
+        window = find_ideam_change_test_window(
+            [Dataset(), Dataset()],
+            2,
+        )
+
+        self.assertEqual(window, Window(2, 2, 2, 2))
 
 
 class MapbiomasWindowSelectionTests(unittest.TestCase):

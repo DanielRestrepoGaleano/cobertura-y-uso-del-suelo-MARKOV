@@ -23,8 +23,8 @@ IDEAM_ARCHIVES = {
         "Bosque_No_Bosque_2013/Geotiff/SBQ_SMBYC_BQNBQ_V5_2013.tif",
     ),
     2018: (
-        "Bosque_No_Bosque_2018.zip",
-        "Bosque No Bosque_2018/GIFF/DCCB_SMBYC_CBBQ_V5_2017_2018.tif",
+        "Cambio_Cobertura_Bosque_No_Bosque_2017_2018.zip",
+        "Cambio de Bosque Colombia  2017-2018/GIFF/DCCB_SMBYC_CBBQ_V8_2017_2018.tif",
     ),
     2023: (
         "Bosque_No_Bosque_2023.zip",
@@ -238,6 +238,117 @@ def find_ideam_test_window(cover_2013, change_2018, cover_2023, window_size):
     )
 
 
+def parse_ideam_change_archive_name(archive_path):
+    prefix, separator, years = archive_path.stem.rpartition("_")
+    if not separator:
+        return None
+    prefix, separator, start_year = prefix.rpartition("_")
+    if (
+        prefix != "Cambio_Cobertura_Bosque_No_Bosque"
+        or not separator
+        or not start_year.isdigit()
+        or not years.isdigit()
+    ):
+        if archive_path.stem.startswith("Cambio_Cobertura_Bosque_No_Bosque_"):
+            raise ValueError(
+                "No se reconoce el nombre del archivo de cambio IDEAM: "
+                f"{archive_path.name}. El nombre debe terminar en _AAAA_AAAA.zip."
+            )
+        return None
+
+    start = int(start_year)
+    end = int(years)
+    if end <= start:
+        raise ValueError(
+            f"El intervalo IDEAM no es válido en {archive_path.name}: "
+            f"{start}-{end}."
+        )
+    return start, end
+
+
+def discover_ideam_change_archives():
+    archives = {}
+    for archive_path in IDEAM_DIR.glob(
+        "Cambio_Cobertura_Bosque_No_Bosque_*.zip"
+    ):
+        interval = parse_ideam_change_archive_name(archive_path)
+        if interval is None:
+            continue
+        if interval in archives:
+            raise ValueError(
+                "Hay más de un ZIP IDEAM para el intervalo "
+                f"{interval[0]}-{interval[1]}: "
+                f"{archives[interval].name} y {archive_path.name}. "
+                "Conserva una sola copia."
+            )
+        archives[interval] = archive_path
+    return sorted(archives.items())
+
+
+def ideam_change_raster_uri(archive_path):
+    import zipfile
+
+    with zipfile.ZipFile(archive_path) as archive:
+        raster_members = [
+            member
+            for member in archive.namelist()
+            if member.lower().endswith((".tif", ".tiff"))
+        ]
+    if len(raster_members) != 1:
+        raise ValueError(
+            f"Se esperaba un solo GeoTIFF en {archive_path.name}, "
+            f"pero se encontraron {len(raster_members)}."
+        )
+    return (
+        f"/vsizip/{archive_path.resolve().as_posix()}/"
+        f"{raster_members[0]}"
+    )
+
+
+def find_ideam_change_test_window(datasets, window_size):
+    import numpy as np
+
+    reference = datasets[0]
+    fallback_window = None
+    for window in ordered_test_windows(
+        reference.width,
+        reference.height,
+        window_size,
+    ):
+        has_both_classes = True
+        has_no_nodata = True
+        for dataset in datasets:
+            change_values = dataset.read(1, window=window)
+            initial = reclassify_ideam_change_values(
+                change_values,
+                "start",
+            )
+            final = reclassify_ideam_change_values(change_values, "end")
+            if not (
+                {1, 2} <= set(np.unique(initial))
+                and {1, 2} <= set(np.unique(final))
+            ):
+                has_both_classes = False
+                break
+            has_no_nodata &= bool(
+                np.all(initial != NODATA_VALUE)
+                and np.all(final != NODATA_VALUE)
+            )
+        if not has_both_classes:
+            continue
+        if has_no_nodata:
+            return window
+        if fallback_window is None:
+            fallback_window = window
+
+    if fallback_window is not None:
+        return fallback_window
+    raise RuntimeError(
+        "No se encontró una ventana IDEAM común con bosque y no bosque "
+        "en ambos extremos de todos los intervalos."
+    )
+
+
 def write_sample_raster(output_path, template, window, values, nodata):
     import rasterio
 
@@ -362,6 +473,90 @@ def discover_ideam_jobs():
     import rasterio
     from rasterio.enums import Resampling
     from rasterio.vrt import WarpedVRT
+
+    change_archives = discover_ideam_change_archives()
+    if change_archives:
+        intervals = [interval for interval, _ in change_archives]
+        for previous, current in zip(intervals, intervals[1:]):
+            if current[0] > previous[1]:
+                print(
+                    "Aviso IDEAM: falta el intervalo "
+                    f"{previous[1]}-{current[0]}; no se generará un mapa "
+                    "de cambio para ese período."
+                )
+
+        with ExitStack() as stack:
+            source_datasets = [
+                (
+                    interval,
+                    stack.enter_context(
+                        rasterio.open(ideam_change_raster_uri(archive_path))
+                    ),
+                )
+                for interval, archive_path in change_archives
+            ]
+            reference = source_datasets[-1][1]
+            aligned_datasets = [
+                (
+                    interval,
+                    stack.enter_context(
+                        WarpedVRT(
+                            dataset,
+                            crs=reference.crs,
+                            transform=reference.transform,
+                            width=reference.width,
+                            height=reference.height,
+                            resampling=Resampling.nearest,
+                            src_nodata=dataset.nodata,
+                            dst_nodata=NODATA_VALUE,
+                        )
+                    ),
+                )
+                for interval, dataset in source_datasets
+            ]
+            window = find_ideam_change_test_window(
+                [dataset for _, dataset in aligned_datasets],
+                IDEAM_TEST_WINDOW_SIZE,
+            )
+            jobs = []
+            for (start_year, end_year), dataset in aligned_datasets:
+                change_values = dataset.read(1, window=window)
+                work_dir = PROCESSED_DIR / (
+                    f"ideam_{start_year}_{end_year}"
+                )
+                work_dir.mkdir(parents=True, exist_ok=True)
+                map_t1 = f"ideam_{start_year}.tif"
+                map_t2 = f"ideam_{end_year}.tif"
+                write_sample_raster(
+                    work_dir / map_t1,
+                    reference,
+                    window,
+                    reclassify_ideam_change_values(
+                        change_values,
+                        "start",
+                    ),
+                    nodata=NODATA_VALUE,
+                )
+                write_sample_raster(
+                    work_dir / map_t2,
+                    reference,
+                    window,
+                    reclassify_ideam_change_values(
+                        change_values,
+                        "end",
+                    ),
+                    nodata=NODATA_VALUE,
+                )
+                jobs.append(
+                    AnalysisJob(
+                        name=f"ideam_{start_year}_{end_year}",
+                        map_t1=map_t1,
+                        map_t2=map_t2,
+                        periods_between_maps=end_year - start_year,
+                        work_dir=work_dir,
+                    )
+                )
+            return jobs
 
     archive_paths = [IDEAM_DIR / IDEAM_ARCHIVES[year][0] for year in STUDY_YEARS]
     present_archives = [path for path in archive_paths if path.is_file()]

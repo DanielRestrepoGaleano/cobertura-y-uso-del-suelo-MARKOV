@@ -75,21 +75,28 @@ los códigos originales.
 
 ### IDEAM-SMByC
 
-Coloca los ZIP descargados del [Geoportal del IDEAM](https://bart.ideam.gov.co/cneideam/Capasgeo/)
-sin extraerlos, en `datos\ideam_bosque_no_bosque`:
+Para procesar la serie de mapas de cambio, coloca en
+`datos\ideam_bosque_no_bosque` los ZIP descargados del
+[Geoportal del IDEAM](https://bart.ideam.gov.co/cneideam/Capasgeo/):
 
 ```text
-Bosque_No_Bosque_2013.zip
-Bosque_No_Bosque_2018.zip
-Bosque_No_Bosque_2023.zip
+Cambio_Cobertura_Bosque_No_Bosque_2010_2012.zip
+Cambio_Cobertura_Bosque_No_Bosque_2012_2013.zip
+Cambio_Cobertura_Bosque_No_Bosque_2014_2015.zip
+Cambio_Cobertura_Bosque_No_Bosque_2015_2016.zip
+Cambio_Cobertura_Bosque_No_Bosque_2016_2017.zip
+Cambio_Cobertura_Bosque_No_Bosque_2017_2018.zip
 ```
 
-El script lee los TIFF directamente desde los ZIP, sin descomprimir los
-rásteres nacionales completos. Los productos de 2013 y 2023 son mapas de
-cobertura con códigos 1 = bosque, 2 = no bosque y 3 = sin información. El
-producto dentro del ZIP de 2018 se llama
-`DCCB_SMBYC_CBBQ_V5_2017_2018.tif` y es un mapa de cambio 2017–2018. Para
-obtener el estado final 2018 se usa esta codificación:
+`--source ideam` detecta esta serie y procesa solo los intervalos presentes,
+sin volver a ejecutar MapBiomas. Lee el TIFF directamente desde cada ZIP; no
+extraigas los rásteres nacionales, pues algunos ocupan más de 3 GB
+descomprimidos. El duplicado de un mismo intervalo provoca un error explícito:
+conserva una sola copia. La serie disponible incluye los intervalos
+2010–2012, 2012–2013, 2014–2015, 2015–2016, 2016–2017 y 2017–2018. Falta
+2013–2014, así que no se inventa una transición para ese período.
+
+El TIFF de cada intervalo es un mapa de cambio y sus códigos representan:
 
 | Código IDEAM | Clase | Estado inicial | Estado final |
 |---:|---|---|---|
@@ -99,16 +106,19 @@ obtener el estado final 2018 se usa esta codificación:
 | 4 | Regeneración | No bosque | Bosque |
 | 5 | No bosque estable | No bosque | No bosque |
 
-Para alinear las diferencias de cuadrícula IDEAM, 2013 y el producto de cambio
-2017–2018 se reproyectan a la cuadrícula 2023 usando vecino más cercano. Solo
-se guardan en `datos\processed` las ventanas pequeñas preparadas para TerrSet.
-La interpretación del producto 2018 debe contrastarse con la documentación
-oficial antes de análisis científico.
+El script deriva los estados de inicio y final de cada intervalo, alinea las
+capas a la cuadrícula del producto 2017–2018 con vecino más cercano y prepara
+una ventana común de 512 × 512 celdas. Solo guarda esas ventanas pequeñas en
+`datos\processed`. Si no hay ZIP de intervalos, mantiene como alternativa la
+prueba anterior con los mapas 2013, 2017–2018 y 2023 (`Bosque_No_Bosque_2013.zip`,
+el ZIP 2017–2018 y `Bosque_No_Bosque_2023.zip`).
 
 ## Qué hace cada ejecución
 
-El programa prueba los intervalos 2013–2018 y 2018–2023 por separado para cada
-fuente. Para cada par de mapas:
+MapBiomas se prueba en los intervalos 2013–2018 y 2018–2023. Para IDEAM, si
+están presentes los ZIP de cambio, se prueba cada intervalo disponible por
+separado; en caso contrario se usa la alternativa 2013–2018 y 2018–2023. Para
+cada par de mapas:
 
 1. Prepara los estados IDEAM en GeoTIFF pequeños cuando corresponde.
 2. Importa los dos mapas al formato IDRISI `.rst` con `GEOTIFF`; si el GeoTIFF
@@ -132,6 +142,12 @@ datos\processed\mapbiomas_2013_2018
 datos\processed\mapbiomas_2018_2023
 datos\processed\ideam_2013_2018
 datos\processed\ideam_2018_2023
+datos\processed\ideam_2010_2012
+datos\processed\ideam_2012_2013
+datos\processed\ideam_2014_2015
+datos\processed\ideam_2015_2016
+datos\processed\ideam_2016_2017
+datos\processed\ideam_2017_2018
 ```
 
 Allí quedan los GeoTIFF preparados, los `.rst` y `.rdc` importados, las salidas
@@ -164,8 +180,9 @@ python -m pip install -r requirements.txt
 ### No se detectan los archivos
 
 Verifica que los tres GeoTIFF MapBiomas estén directamente en
-`datos\mapbiomas_col3` y los tres ZIP IDEAM en
-`datos\ideam_bosque_no_bosque`, usando los nombres indicados arriba.
+`datos\mapbiomas_col3`. Para IDEAM, coloca los seis ZIP de cambio con los
+nombres indicados arriba en `datos\ideam_bosque_no_bosque`. También se admite
+la alternativa ZIP 2013, 2017–2018 y 2023 si no hay ZIP de intervalos.
 
 ### Error de activación COM `0x80080005`
 
