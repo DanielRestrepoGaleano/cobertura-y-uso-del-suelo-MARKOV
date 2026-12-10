@@ -2,21 +2,26 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
+import rasterio
+from rasterio.transform import from_origin
 
 from terrset_ca_markov import (
     AnalysisJob,
     create_mapbiomas_class_mapping,
-    find_ideam_change_test_window,
-    find_ideam_test_window,
-    find_mapbiomas_test_window,
+    discover_mapbiomas_jobs,
+    ideam_reclass_rules,
     idrisi_raster_needs_import,
     normalize_idrisi_reference,
-    parse_ideam_change_archive_name,
+    prepare_mapbiomas_validation_raster,
+    prepare_ideam_raster,
+    read_mapbiomas_class_mapping,
     reclassify_ideam_annual_values,
     reclassify_ideam_change_values,
     reclassify_mapbiomas_values,
+    validate_mapbiomas_class_mapping,
     validate_idrisi_output,
 )
 
@@ -49,133 +54,6 @@ class IdrisiRasterRefreshTests(unittest.TestCase):
             )
 
 
-class IdeamWindowSelectionTests(unittest.TestCase):
-    class Dataset:
-        width = 4
-        height = 4
-
-        def __init__(self, values):
-            self.values = np.array(values, dtype=np.uint8)
-
-        def read(self, band, window):
-            row = int(window.row_off)
-            col = int(window.col_off)
-            height = int(window.height)
-            width = int(window.width)
-            return self.values[row : row + height, col : col + width]
-
-    def test_selects_window_valid_for_all_three_years(self):
-        from rasterio.windows import Window
-
-        cover_2013 = self.Dataset(
-            [
-                [1, 2, 1, 1],
-                [3, 1, 1, 1],
-                [1, 2, 0, 0],
-                [1, 2, 0, 0],
-            ]
-        )
-        change_2018 = self.Dataset(
-            [
-                [1, 2, 1, 1],
-                [4, 3, 1, 1],
-                [1, 2, 0, 0],
-                [4, 5, 0, 0],
-            ]
-        )
-        cover_2023 = self.Dataset(
-            [
-                [1, 2, 1, 1],
-                [1, 0, 1, 1],
-                [1, 2, 0, 0],
-                [1, 2, 0, 0],
-            ]
-        )
-
-        window = find_ideam_test_window(
-            cover_2013,
-            change_2018,
-            cover_2023,
-            2,
-        )
-
-        self.assertEqual(window, Window(0, 2, 2, 2))
-
-
-class IdeamChangeArchiveTests(unittest.TestCase):
-    def test_parses_change_archive_interval(self):
-        archive = Path("Cambio_Cobertura_Bosque_No_Bosque_2010_2012.zip")
-
-        self.assertEqual(parse_ideam_change_archive_name(archive), (2010, 2012))
-
-    def test_rejects_duplicate_download_suffix(self):
-        archive = Path(
-            "Cambio_Cobertura_Bosque_No_Bosque_2014_2015 (1).zip"
-        )
-
-        with self.assertRaisesRegex(ValueError, "nombre del archivo"):
-            parse_ideam_change_archive_name(archive)
-
-    def test_finds_common_window_with_both_states_for_each_change_map(self):
-        from rasterio.windows import Window
-
-        class Dataset:
-            width = 6
-            height = 6
-
-            def __init__(self):
-                self.values = np.ones((6, 6), dtype=np.uint8)
-                self.values[2:4, 2:4] = [[1, 2], [4, 5]]
-
-            def read(self, band, window):
-                row = int(window.row_off)
-                col = int(window.col_off)
-                height = int(window.height)
-                width = int(window.width)
-                return self.values[row : row + height, col : col + width]
-
-        window = find_ideam_change_test_window(
-            [Dataset(), Dataset()],
-            2,
-        )
-
-        self.assertEqual(window, Window(2, 2, 2, 2))
-
-
-class MapbiomasWindowSelectionTests(unittest.TestCase):
-    def test_skips_windows_with_background_or_only_one_class(self):
-        from rasterio.windows import Window
-
-        class Dataset:
-            width = 4
-            height = 4
-
-            def __init__(self):
-                self.values = np.array(
-                    [
-                        [1, 1, 0, 0],
-                        [1, 1, 0, 0],
-                        [2, 3, 0, 0],
-                        [4, 5, 0, 0],
-                    ],
-                    dtype=np.uint8,
-                )
-
-            def read(self, band, window):
-                row = int(window.row_off)
-                col = int(window.col_off)
-                height = int(window.height)
-                width = int(window.width)
-                return self.values[row : row + height, col : col + width]
-
-        window = find_mapbiomas_test_window(
-            [Dataset(), Dataset(), Dataset()],
-            2,
-        )
-
-        self.assertEqual(window, Window(0, 2, 2, 2))
-
-
 class MapbiomasClassMappingTests(unittest.TestCase):
     def test_remaps_sparse_source_codes_to_consecutive_shared_codes(self):
         first = np.array([[3, 9, 81]], dtype=np.uint8)
@@ -197,6 +75,169 @@ class MapbiomasClassMappingTests(unittest.TestCase):
             reclassify_mapbiomas_values(
                 np.array([[99]], dtype=np.uint8),
                 {3: 1},
+            )
+
+    def test_excludes_zero_and_geotiff_nodata_from_shared_class_mapping(self):
+        first = np.array([[3, 255, 0]], dtype=np.uint8)
+        second = np.array([[21, 255, 0]], dtype=np.uint8)
+
+        mapping = create_mapbiomas_class_mapping((first, second))
+
+        self.assertEqual(mapping, {3: 1, 21: 2})
+        np.testing.assert_array_equal(
+            reclassify_mapbiomas_values(first, mapping),
+            [[1, 0, 0]],
+        )
+
+    def test_reads_many_to_one_mapping_and_reclassifies_binary_classes(self):
+        with TemporaryDirectory() as temporary_directory:
+            mapping_path = Path(temporary_directory) / "classes.csv"
+            mapping_path.write_text(
+                "source_code,target_code,description\n"
+                "3,1,Forest\n"
+                "13,2,Other\n"
+                "21,2,Agriculture\n",
+                encoding="utf-8",
+            )
+
+            mapping = read_mapbiomas_class_mapping(mapping_path)
+            source = np.array([[3, 13, 21, 0, 255]], dtype=np.uint8)
+            validate_mapbiomas_class_mapping(mapping, (source,))
+
+            self.assertEqual(mapping, {3: 1, 13: 2, 21: 2})
+            np.testing.assert_array_equal(
+                reclassify_mapbiomas_values(source, mapping),
+                [[1, 2, 2, 0, 0]],
+            )
+
+    def test_project_forest_nonforest_table_matches_confirmed_codes(self):
+        project_root = Path(__file__).resolve().parents[1]
+
+        mapping = read_mapbiomas_class_mapping(
+            project_root / "config" / "forest_no_forest.csv"
+        )
+
+        self.assertEqual(
+            mapping,
+            {
+                3: 1,
+                13: 2,
+                21: 2,
+                23: 2,
+                24: 2,
+                25: 2,
+                30: 2,
+                33: 2,
+                35: 2,
+            },
+        )
+
+    def test_rejects_mapping_that_omits_an_observed_source_class(self):
+        source = np.array([[3, 13]], dtype=np.uint8)
+
+        with self.assertRaisesRegex(ValueError, "Faltan códigos MapBiomas"):
+            validate_mapbiomas_class_mapping({3: 1}, (source,))
+
+    def test_custom_map_generates_only_requested_interval_and_retains_2023(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            input_dir = root / "input"
+            input_dir.mkdir()
+            processed_dir = root / "processed"
+            mapping_path = root / "forest.csv"
+            mapping_path.write_text(
+                "source_code,target_code\n3,1\n13,2\n",
+                encoding="utf-8",
+            )
+            samples = {
+                2013: np.array([[3, 13], [0, 255]], dtype=np.uint8),
+                2018: np.array([[13, 3], [3, 0]], dtype=np.uint8),
+                2023: np.array([[3, 13], [13, 255]], dtype=np.uint8),
+            }
+            for year, values in samples.items():
+                with rasterio.open(
+                    input_dir / f"mapbiomas_tibu_{year}.tif",
+                    "w",
+                    driver="GTiff",
+                    height=2,
+                    width=2,
+                    count=1,
+                    dtype="uint8",
+                    crs="EPSG:3116",
+                    transform=from_origin(1_000, 2_000, 30, 30),
+                    nodata=255,
+                ) as dataset:
+                    dataset.write(values, 1)
+
+            with (
+                patch("terrset_ca_markov.MAPBIOMAS_DIR", input_dir),
+                patch("terrset_ca_markov.PROCESSED_DIR", processed_dir),
+            ):
+                jobs = discover_mapbiomas_jobs(
+                    class_mapping_path=mapping_path,
+                    period_filter="2013_2018",
+                )
+
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0].name, "mapbiomas_forest_2013_2018")
+            self.assertTrue((jobs[0].work_dir / "mapbiomas_2023.tif").is_file())
+            self.assertFalse(
+                (processed_dir / "mapbiomas_forest_2018_2023").exists()
+            )
+            with rasterio.open(jobs[0].work_dir / "mapbiomas_2013.tif") as ds:
+                np.testing.assert_array_equal(ds.read(1), [[1, 2], [0, 0]])
+            with rasterio.open(jobs[0].work_dir / "mapbiomas_2023.tif") as ds:
+                np.testing.assert_array_equal(ds.read(1), [[1, 2], [2, 0]])
+
+    def test_imports_binary_observed_map_for_validation(self):
+        class FakeIdrisi:
+            def __init__(self, work_dir):
+                self.work_dir = work_dir
+                self.calls = []
+
+            def SetWorkingDir(self, working_dir):
+                self.working_dir = working_dir
+                return True
+
+            def RunModule(self, module_name, parameters, *args):
+                self.calls.append((module_name, parameters))
+                output_name = parameters.split("*")[2]
+                output_path = self.work_dir / output_name
+                output_path.write_bytes(b"raster")
+                output_path.with_suffix(".rdc").write_text(
+                    "file format : IDRISI Raster A.1\n",
+                    encoding="latin-1",
+                )
+                return 1
+
+        with TemporaryDirectory() as temporary_directory:
+            work_dir = Path(temporary_directory)
+            source_path = work_dir / "mapbiomas_2023.tif"
+            source_path.touch()
+            idrisi = FakeIdrisi(work_dir)
+            job = AnalysisJob(
+                name="mapbiomas_forest_2013_2018",
+                map_t1="mapbiomas_2013.tif",
+                map_t2="mapbiomas_2018.tif",
+                periods_between_maps=5,
+                work_dir=work_dir,
+            )
+
+            output_path = prepare_mapbiomas_validation_raster(
+                idrisi,
+                job,
+                2023,
+            )
+
+            self.assertEqual(output_path.name, "mapbiomas_2023.rst")
+            self.assertEqual(
+                idrisi.calls,
+                [
+                    (
+                        "GEOTIFF",
+                        "1*mapbiomas_2023.tif*mapbiomas_2023.rst",
+                    )
+                ],
             )
 
 
@@ -222,6 +263,20 @@ class IdeamReclassificationTests(unittest.TestCase):
 
         np.testing.assert_array_equal(result, [[1, 2, 255, 1, 2, 255]])
 
+    def test_terrset_rules_group_change_classes_into_binary_endpoints(self):
+        self.assertEqual(
+            ideam_reclass_rules("annual"),
+            "1 1 1\n2 2 2\n0 3 3\n-9999\n",
+        )
+        self.assertEqual(
+            ideam_reclass_rules("change_start"),
+            "1 1 1\n1 2 2\n2 4 4\n2 5 5\n0 3 3\n-9999\n",
+        )
+        self.assertEqual(
+            ideam_reclass_rules("change_end"),
+            "1 1 1\n2 2 2\n1 4 4\n2 5 5\n0 3 3\n-9999\n",
+        )
+
     def test_rejects_unknown_class_code(self):
         with self.assertRaisesRegex(ValueError, "códigos no reconocidos"):
             reclassify_ideam_change_values(np.array([[6]], dtype=np.uint8), "start")
@@ -231,6 +286,56 @@ class IdeamReclassificationTests(unittest.TestCase):
             reclassify_ideam_change_values(
                 np.array([[1]], dtype=np.uint8),
                 "middle",
+            )
+
+    def test_prepares_annual_layer_through_terrset_reclass(self):
+        class FakeIdrisi:
+            def __init__(self, work_dir):
+                self.work_dir = work_dir
+                self.calls = []
+
+            def SetWorkingDir(self, working_dir):
+                self.asserted_working_dir = working_dir
+                return True
+
+            def RunModule(self, module_name, parameters, *args):
+                self.calls.append((module_name, parameters))
+                parts = parameters.split("*")
+                output_name = parts[2]
+                output_path = self.work_dir / output_name
+                output_path.write_bytes(b"raster")
+                output_path.with_suffix(".rdc").write_text(
+                    "file format : IDRISI Raster A.1\n",
+                    encoding="latin-1",
+                )
+                return 1
+
+        with TemporaryDirectory() as temporary_directory:
+            work_dir = Path(temporary_directory)
+            source_path = work_dir / "annual.tif"
+            source_path.touch()
+            idrisi = FakeIdrisi(work_dir)
+
+            prepare_ideam_raster(
+                idrisi,
+                work_dir,
+                source_path,
+                "ideam_2013.rst",
+                "annual",
+            )
+
+            self.assertEqual(
+                [call[0] for call in idrisi.calls],
+                ["GEOTIFF", "RECLASS"],
+            )
+            self.assertEqual(
+                idrisi.calls[1][1],
+                "I*ideam_2013_source.rst*ideam_2013.rst*3*ideam_2013.rcl*1",
+            )
+            self.assertTrue((work_dir / "ideam_2013.rst").is_file())
+            self.assertEqual(
+                (work_dir / "ideam_2013.rcl").read_text(encoding="ascii"),
+                ideam_reclass_rules("annual"),
             )
 
     def test_normalizes_matching_custom_references_for_idrisi(self):

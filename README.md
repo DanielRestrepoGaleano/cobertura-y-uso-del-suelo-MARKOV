@@ -1,25 +1,25 @@
-# TerrSet MARKOV / CA_MARKOV: prueba automática de datos
+# TerrSet MARKOV / CA_MARKOV: recortes de Tibú
 
-Este proyecto prueba los módulos originales `GEOTIFF`, `MARKOV` y
+Este proyecto coordina los módulos originales `GEOTIFF`, `RECLASS`, `MARKOV` y
 `CA_MARKOV` de TerrSet desde Python en Windows mediante la API COM. Python
-prepara los insumos de prueba y coordina TerrSet; no reimplementa los módulos
-de análisis.
+prepara los mapas MapBiomas y ejecuta TerrSet para las reclasificaciones y el
+modelado; no reimplementa MARKOV ni CA_MARKOV.
 
-El comando detecta las muestras locales de MapBiomas e IDEAM sin que tengas que
-cambiar rutas o nombres dentro del script. Ejecuta cada fuente en una carpeta
-separada y deja los resultados bajo `datos\processed`.
+Los recortes de entrada se guardan por separado en `datos\input\mapbiomas` y
+`datos\input\ideam`. El flujo procesa la extensión completa de los recortes y
+deja cada fuente e intervalo en su propia carpeta bajo
+`datos\processed\recortes_tibu`.
 
-> **Prueba funcional, no resultado del artículo.** El flujo usa una ventana
-> automática de 512 × 512 celdas, no un recorte de Tibú. El producto IDEAM
-> disponible para 2018 es un mapa de cambio 2017–2018; el script deriva de él
-> la cobertura final de 2018. Valida esta interpretación con la leyenda y los
-> metadatos oficiales antes de usar resultados en el artículo.
+> **Valida las leyendas antes de usar resultados científicos.** Los seis
+> recortes disponibles comparten tamaño (2211 × 3286), resolución (30 m),
+> extensión y CRS EPSG:3116. El mapa IDEAM 2018 se deriva del producto de
+> cambio 2017–2018 con `RECLASS`; el mapa original de cambio se conserva.
 
 ## Requisitos
 
 - Windows y TerrSet instalado con su servidor COM (`IDRISI32.IdrisiAPIServer`).
 - Python disponible desde PowerShell o la terminal de VS Code.
-- Los datos de prueba descritos en **Datos que detecta el script**.
+- Los GeoTIFF de entrada descritos en las secciones siguientes.
 
 Con el entorno virtual del repositorio activo, instala las dependencias:
 
@@ -58,47 +58,56 @@ ninguna, informa las ubicaciones en las que buscó.
 
 ### MapBiomas Colombia, Colección 3
 
-Coloca los tres GeoTIFF en `datos\mapbiomas_col3` con estos nombres:
+Coloca los tres GeoTIFF recortados en `datos\input\mapbiomas`:
 
 ```text
-INTEGRACION-COLOMBIA-COL3-2013.tif
-INTEGRACION-COLOMBIA-COL3-2018.tif
-INTEGRACION-COLOMBIA-COL3-2023.tif
+mapbiomas_tibu_2013.tif
+mapbiomas_tibu_2018.tif
+mapbiomas_tibu_2023.tif
 ```
 
-El script comprueba que los tres compartan cuadrícula y selecciona una ventana
-de prueba con datos válidos y más de una clase. Como CA_MARKOV exige clases
-numeradas consecutivamente desde 1, remapea los códigos originales por cada
-intervalo sin cambiar su significado. Cada carpeta de resultados incluye
-`mapbiomas_class_mapping.csv` para relacionar los códigos recodificados con
-los códigos originales.
+El script comprueba que los tres compartan cuadrícula y recodifica las clases
+válidas a códigos consecutivos para TerrSet. Los valores 0 y 255 se tratan como
+fondo/NoData, no como clases. Cada intervalo incluye
+`mapbiomas_class_mapping.csv`, que conserva la correspondencia con los códigos
+originales.
+
+Para modelar MapBiomas en modo bosque/no bosque, se puede proporcionar una
+tabla externa de reclasificación. El ejemplo aprobado para este estudio está
+en [`config/forest_no_forest.csv`](config/forest_no_forest.csv): el código
+MapBiomas original 3 pasa a bosque (1), y los demás códigos incluidos pasan a
+no bosque (2). El flujo valida que la tabla cubra las clases presentes y
+escribe los resultados en carpetas separadas, sin sobrescribir las salidas de
+nueve clases.
+
+Ejecuta solo el intervalo de calibración:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source mapbiomas `
+  --period 2013_2018 `
+  --mapbiomas-class-map "config\forest_no_forest.csv"
+```
+
+La proyección binaria queda en
+`datos\processed\recortes_tibu\mapbiomas_forest_no_forest_2013_2018`.
+El flujo conserva allí también `mapbiomas_2023.tif` reclasificado y lo importa
+a IDRISI como `mapbiomas_2023.rst` para usarlo como referencia observada.
+Con `--period 2013_2018` no ejecuta MARKOV para 2018–2023.
 
 ### IDEAM-SMByC
 
-Para procesar la serie de mapas de cambio, coloca en
-`datos\ideam_bosque_no_bosque` los ZIP descargados del
-[Geoportal del IDEAM](https://bart.ideam.gov.co/cneideam/Capasgeo/):
+Coloca los tres recortes en `datos\input\ideam` con estos nombres:
 
 ```text
-Cambio_Cobertura_Bosque_No_Bosque_2010_2012.zip
-Cambio_Cobertura_Bosque_No_Bosque_2012_2013.zip
-Cambio_Cobertura_Bosque_No_Bosque_2014_2015.zip
-Cambio_Cobertura_Bosque_No_Bosque_2015_2016.zip
-Cambio_Cobertura_Bosque_No_Bosque_2016_2017.zip
-Cambio_Cobertura_Bosque_No_Bosque_2017_2018.zip
+ideam_tibu_2013.tif
+ideam_tibu_change_2017_2018.tif
+ideam_tibu_2023.tif
 ```
 
-`--source ideam` detecta esta serie y procesa solo los intervalos presentes,
-sin volver a ejecutar MapBiomas. Lee el TIFF directamente desde cada ZIP; no
-extraigas los rásteres nacionales, pues algunos ocupan más de 3 GB
-descomprimidos. El duplicado de un mismo intervalo provoca un error explícito:
-conserva una sola copia. La serie disponible incluye los intervalos
-2010–2012, 2012–2013, 2014–2015, 2015–2016, 2016–2017 y 2017–2018. Falta
-2013–2014, así que no se inventa una transición para ese período.
+El mapa 2017–2018 contiene estas clases:
 
-El TIFF de cada intervalo es un mapa de cambio y sus códigos representan:
-
-| Código IDEAM | Clase | Estado inicial | Estado final |
+| Código | Clase | Estado en 2017 | Estado en 2018 |
 |---:|---|---|---|
 | 1 | Bosque estable | Bosque | Bosque |
 | 2 | Deforestación | Bosque | No bosque |
@@ -106,66 +115,137 @@ El TIFF de cada intervalo es un mapa de cambio y sus códigos representan:
 | 4 | Regeneración | No bosque | Bosque |
 | 5 | No bosque estable | No bosque | No bosque |
 
-El script deriva los estados de inicio y final de cada intervalo, alinea las
-capas a la cuadrícula del producto 2017–2018 con vecino más cercano y prepara
-una ventana común de 512 × 512 celdas. Solo guarda esas ventanas pequeñas en
-`datos\processed`. Si no hay ZIP de intervalos, mantiene como alternativa la
-prueba anterior con los mapas 2013, 2017–2018 y 2023 (`Bosque_No_Bosque_2013.zip`,
-el ZIP 2017–2018 y `Bosque_No_Bosque_2023.zip`).
+El flujo importa el producto a TerrSet y usa `RECLASS` para crear dos mapas
+binarios con una leyenda común:
+
+| Mapa derivado | Códigos que se agrupan como bosque (1) | Códigos que se agrupan como no bosque (2) |
+|---|---|---|
+| 2017 | 1, 2 | 4, 5 |
+| 2018 | 1, 4 | 2, 5 |
+
+El código 3 y el NoData 0 permanecen como fondo. El mapa de 2013 y el de 2023
+se reclasifican también en TerrSet a bosque (1), no bosque (2) y fondo (0).
+Los TIFF originales no se modifican.
 
 ## Qué hace cada ejecución
 
-MapBiomas se prueba en los intervalos 2013–2018 y 2018–2023. Para IDEAM, si
-están presentes los ZIP de cambio, se prueba cada intervalo disponible por
-separado; en caso contrario se usa la alternativa 2013–2018 y 2018–2023. Para
-cada par de mapas:
+El flujo prepara los intervalos 2013–2018 y 2018–2023 por separado para ambas
+fuentes. Para cada par:
 
-1. Prepara los estados IDEAM en GeoTIFF pequeños cuando corresponde.
-2. Importa los dos mapas al formato IDRISI `.rst` con `GEOTIFF`; si el GeoTIFF
-   fue actualizado, vuelve a importar y reemplaza los archivos IDRISI obsoletos.
-3. Ejecuta MARKOV usando el intervalo de 5 años.
-4. Comprueba los archivos de áreas de transición y el grupo `.rgf` generado
-   por MARKOV.
-5. Ejecuta CA_MARKOV con ese grupo y verifica la creación del mapa proyectado.
+1. Verifica clases, NoData y cuadrícula compartida.
+2. Recodifica MapBiomas o deriva los mapas IDEAM con `RECLASS`.
+3. Ejecuta MARKOV para estimar las transiciones del intervalo de cinco años.
+4. Comprueba los archivos de áreas de transición y el grupo `.rgf`.
+5. Ejecuta CA_MARKOV y verifica el ráster proyectado.
 
-Los parámetros de prueba `PROPORTIONAL_ERROR = 0.15`,
-`BACKGROUND_OPTION = 3`, `CA_ITERATIONS = 10` y `CA_FILTER_TYPE = 1` están en
+Los parámetros `PROPORTIONAL_ERROR = 0.15`, `BACKGROUND_OPTION = 1`,
+`CA_ITERATIONS = 10` y `CA_FILTER_TYPE = 1` están en
 [`terrset_ca_markov.py`](terrset_ca_markov.py). No son una calibración para el
-artículo. `CA_FILTER_TYPE = 1` usa el filtro estándar 5 × 5.
+artículo. La opción de fondo 1 mantiene como cero las celdas de fondo/NoData;
+`CA_FILTER_TYPE = 1` usa el filtro estándar 5 × 5. Las iteraciones de CA_MARKOV
+no representan años.
 
 ## Resultados y archivos locales
 
 Cada análisis se guarda en una carpeta independiente:
 
 ```text
-datos\processed\mapbiomas_2013_2018
-datos\processed\mapbiomas_2018_2023
-datos\processed\ideam_2013_2018
-datos\processed\ideam_2018_2023
-datos\processed\ideam_2010_2012
-datos\processed\ideam_2012_2013
-datos\processed\ideam_2014_2015
-datos\processed\ideam_2015_2016
-datos\processed\ideam_2016_2017
-datos\processed\ideam_2017_2018
+datos\processed\recortes_tibu\mapbiomas_2013_2018
+datos\processed\recortes_tibu\mapbiomas_2018_2023
+datos\processed\recortes_tibu\ideam_2013_2018
+datos\processed\recortes_tibu\ideam_2018_2023
 ```
 
 Allí quedan los GeoTIFF preparados, los `.rst` y `.rdc` importados, las salidas
 de MARKOV y el mapa `proyeccion_*.rst` de CA_MARKOV. Los datos fuente y los
-resultados generados están excluidos de Git. Se conserva el ZIP IDEAM original
-y no es necesario extraerlo.
+resultados generados están excluidos de Git. También quedan las reglas `.rcl`
+utilizadas por TerrSet para reproducir las reclasificaciones IDEAM.
 
 Al repetir una ejecución, TerrSet puede regenerar los resultados con los
 mismos nombres. Copia aparte cualquier salida que quieras conservar.
 
+## Validar una proyección
+
+[`validate_landcover.py`](validate_landcover.py) compara un ráster proyectado
+con uno observado sin ejecutar TerrSet ni modificar los mapas de entrada. No
+tiene rutas, fuentes ni años fijos: acepta rásteres categóricos de una banda
+compatibles con Rasterio, por ejemplo GeoTIFF o IDRISI `.rst`.
+
+Los mapas deben tener el mismo CRS, dimensiones, transformación espacial y
+códigos de clase equivalentes. El validador se detiene si la cuadrícula no
+coincide; no remuestrea automáticamente. El NoData declarado por cada archivo
+se excluye siempre. Añade `--exclude-value` para otros códigos de fondo, por
+ejemplo `0`. Las métricas se calculan sobre la máscara común de píxeles válidos.
+
+Desde la raíz del proyecto, para validar IDEAM 2023:
+
+```powershell
+python validate_landcover.py `
+  --prediction "datos\processed\recortes_tibu\ideam_2013_2018\proyeccion_ideam_2013_2018.rst" `
+  --reference "datos\processed\recortes_tibu\ideam_2018_2023\ideam_2023.rst" `
+  --baseline "datos\processed\recortes_tibu\ideam_2013_2018\ideam_2018.rst" `
+  --exclude-value 0 `
+  --class-label "1=Bosque" `
+  --class-label "2=No bosque" `
+  --output-dir "datos\processed\recortes_tibu\validacion_ideam_2013_2018_vs_2023" `
+  --write-error-map
+```
+
+Para MapBiomas, usa la proyección y el mapa observado con los códigos compartidos:
+
+```powershell
+python validate_landcover.py `
+  --prediction "datos\processed\recortes_tibu\mapbiomas_2013_2018\proyeccion_mapbiomas_2013_2018.rst" `
+  --reference "datos\processed\recortes_tibu\mapbiomas_2018_2023\mapbiomas_2023.rst" `
+  --baseline "datos\processed\recortes_tibu\mapbiomas_2013_2018\mapbiomas_2018.rst" `
+  --exclude-value 0 `
+  --output-dir "datos\processed\recortes_tibu\validacion_mapbiomas_2013_2018_vs_2023" `
+  --write-error-map
+```
+
+Después de generar la proyección binaria, valida esa corrida con:
+
+```powershell
+.\.venv\Scripts\python.exe validate_landcover.py `
+  --prediction "datos\processed\recortes_tibu\mapbiomas_forest_no_forest_2013_2018\proyeccion_mapbiomas_forest_no_forest_2013_2018.rst" `
+  --reference "datos\processed\recortes_tibu\mapbiomas_forest_no_forest_2013_2018\mapbiomas_2023.rst" `
+  --baseline "datos\processed\recortes_tibu\mapbiomas_forest_no_forest_2013_2018\mapbiomas_2018.rst" `
+  --exclude-value 0 `
+  --class-label "1=Bosque" `
+  --class-label "2=No bosque" `
+  --output-dir "datos\processed\recortes_tibu\validacion_mapbiomas_binario_2013_2018_vs_2023" `
+  --write-error-map
+```
+
+`--baseline` es opcional; al incluir el mapa observado inicial, el informe
+calcula FoM para cambios de clase. Cuenta como acierto un cambio cuyo código
+predicho coincide con el observado; las falsas alarmas, los cambios omitidos y
+las transiciones a una clase incorrecta forman el denominador:
+`FoM = aciertos / (aciertos + falsas alarmas + omitidos + transiciones incorrectas)`.
+El validador también genera matrices de confusión, exactitud general, desacuerdo
+de cantidad y de asignación, y métricas por clase. Las tasas del JSON y CSV
+están expresadas como porcentajes. Los archivos generados son
+`summary.json`, `confusion_matrix.csv` y
+`class_metrics.csv`; con `--write-error-map` se añade un GeoTIFF donde 1 indica
+desacuerdo, 0 acuerdo y 255 píxeles excluidos. Añade
+`--write-class-pair-map` para generar `class_pair_map.tif` y
+`class_pair_legend.csv`, que identifican el par de clases de cada píxel.
+
+Las etiquetas `--class-label` solo cambian cómo se muestran los códigos; no
+reclasifican los rásteres. Asegúrate de que los códigos de ambos mapas tengan
+el mismo significado antes de comparar. Para MapBiomas, revisa
+`mapbiomas_class_mapping.csv`. Si 2023 se usa para evaluar una proyección, no
+ajustes parámetros usando ese resultado y sigas llamándolo una validación
+independiente.
+
 ## Para pasar de la prueba al artículo de Tibú
 
 El diseño del estudio plantea calibrar 2013–2018 y validar contra 2023 sobre
-Tibú. Los datos aquí preparados sirven para probar que TerrSet procesa ambas
-fuentes, pero no son todavía insumos finales del artículo: recorta ambas
-fuentes al límite de Tibú, valida la derivación de la cobertura IDEAM 2018 y
-documenta la homologación de clases, proyección, resolución, extensión y
-NoData antes de comparar resultados.
+Tibú. La salida de CA_MARKOV del intervalo 2013–2018 es la proyección a
+contrastar con el mapa observado 2023. La corrida 2018–2023 proyecta un período
+posterior y no es una validación contra 2023. Revisa las matrices, las áreas y
+las métricas de acuerdo antes de tratar las proyecciones como resultados del
+artículo.
 
 ## Solución de problemas
 
@@ -179,10 +259,10 @@ python -m pip install -r requirements.txt
 
 ### No se detectan los archivos
 
-Verifica que los tres GeoTIFF MapBiomas estén directamente en
-`datos\mapbiomas_col3`. Para IDEAM, coloca los seis ZIP de cambio con los
-nombres indicados arriba en `datos\ideam_bosque_no_bosque`. También se admite
-la alternativa ZIP 2013, 2017–2018 y 2023 si no hay ZIP de intervalos.
+Verifica que los tres GeoTIFF MapBiomas estén en `datos\input\mapbiomas` y los
+tres recortes IDEAM estén en `datos\input\ideam`, con los nombres indicados
+arriba. El script no procesa los ZIP ni los recortes con nombres originales
+directamente.
 
 ### Error de activación COM `0x80080005`
 
@@ -203,6 +283,7 @@ TerrSet contiene documentación útil:
 - `Documentation\Python_API_Example.zip`
 - `MacroParams\markov.imp`
 - `MacroParams\ca_markov.imp`
+- `MacroParams\reclass.imp`
 - `MacroParams\geotiff.imp`
 
 ## Referencias

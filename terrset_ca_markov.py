@@ -1,39 +1,32 @@
-"""Run test MARKOV/CA_MARKOV workflows for the available MapBiomas and IDEAM data."""
+"""Run TerrSet MARKOV/CA_MARKOV workflows for the Tibú MapBiomas and IDEAM cutouts."""
 
 import argparse
+import csv
 import os
+import re
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "datos"
-PROCESSED_DIR = DATA_DIR / "processed"
-MAPBIOMAS_DIR = DATA_DIR / "mapbiomas_col3"
-IDEAM_DIR = DATA_DIR / "ideam_bosque_no_bosque"
+PROCESSED_DIR = DATA_DIR / "processed" / "recortes_tibu"
+INPUT_DIR = DATA_DIR / "input"
+MAPBIOMAS_DIR = INPUT_DIR / "mapbiomas"
+IDEAM_DIR = INPUT_DIR / "ideam"
 
 STUDY_YEARS = (2013, 2018, 2023)
 MAPBIOMAS_FILENAMES = {
-    year: f"INTEGRACION-COLOMBIA-COL3-{year}.tif"
+    year: f"mapbiomas_tibu_{year}.tif"
     for year in STUDY_YEARS
 }
-IDEAM_ARCHIVES = {
-    2013: (
-        "Bosque_No_Bosque_2013.zip",
-        "Bosque_No_Bosque_2013/Geotiff/SBQ_SMBYC_BQNBQ_V5_2013.tif",
-    ),
-    2018: (
-        "Cambio_Cobertura_Bosque_No_Bosque_2017_2018.zip",
-        "Cambio de Bosque Colombia  2017-2018/GIFF/DCCB_SMBYC_CBBQ_V8_2017_2018.tif",
-    ),
-    2023: (
-        "Bosque_No_Bosque_2023.zip",
-        "BOSQUE_NO_BOSQUE_2023/Geotif/sbq_smbyc_bqnbq_v8_2023.tif",
-    ),
+IDEAM_FILENAMES = {
+    2013: "ideam_tibu_2013.tif",
+    "change_2017_2018": "ideam_tibu_change_2017_2018.tif",
+    2023: "ideam_tibu_2023.tif",
 }
-IDEAM_TEST_WINDOW_SIZE = 512
 PROPORTIONAL_ERROR = 0.15
-BACKGROUND_OPTION = 3
+BACKGROUND_OPTION = 1
 CA_ITERATIONS = 10
 CA_FILTER_TYPE = 1
 NODATA_VALUE = 255
@@ -119,7 +112,7 @@ def create_mapbiomas_class_mapping(maps):
             int(code)
             for values in maps
             for code in np.unique(values)
-            if code != 0
+            if code not in (0, 255)
         }
     )
     if not class_codes:
@@ -135,11 +128,73 @@ def create_mapbiomas_class_mapping(maps):
     }
 
 
+def read_mapbiomas_class_mapping(path):
+    required_columns = {"source_code", "target_code"}
+    class_mapping = {}
+    with Path(path).open("r", encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        if not required_columns.issubset(reader.fieldnames or ()):
+            raise ValueError(
+                f"{path} debe incluir las columnas source_code y target_code."
+            )
+        for line_number, row in enumerate(reader, start=2):
+            try:
+                source_code = int(row["source_code"])
+                target_code = int(row["target_code"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Código no entero en {path}, línea {line_number}."
+                ) from exc
+            if source_code in (0, 255):
+                raise ValueError(
+                    f"El código fuente {source_code} en {path}, línea "
+                    f"{line_number}, está reservado para fondo/NoData."
+                )
+            if target_code < 1 or target_code > 255:
+                raise ValueError(
+                    f"El código destino en {path}, línea {line_number}, "
+                    "debe estar entre 1 y 255."
+                )
+            if source_code in class_mapping:
+                raise ValueError(
+                    f"El código fuente {source_code} está repetido en {path}."
+                )
+            class_mapping[source_code] = target_code
+
+    if not class_mapping:
+        raise ValueError(f"No hay reglas de reclasificación en {path}.")
+    target_codes = sorted(set(class_mapping.values()))
+    if target_codes != list(range(1, len(target_codes) + 1)):
+        raise ValueError(
+            f"Los códigos destino de {path} deben ser consecutivos desde 1."
+        )
+    return class_mapping
+
+
+def validate_mapbiomas_class_mapping(class_mapping, maps):
+    import numpy as np
+
+    source_codes = {
+        int(code)
+        for values in maps
+        for code in np.unique(values)
+        if code not in (0, 255)
+    }
+    unmapped_codes = source_codes - set(class_mapping)
+    if unmapped_codes:
+        raise ValueError(
+            "Faltan códigos MapBiomas en la tabla de reclasificación: "
+            + ", ".join(str(code) for code in sorted(unmapped_codes))
+        )
+
+
 def reclassify_mapbiomas_values(values, class_mapping):
     import numpy as np
 
     values = np.asarray(values)
-    unknown_values = set(np.unique(values).tolist()) - {0} - set(class_mapping)
+    unknown_values = set(np.unique(values).tolist()) - {0, 255} - set(
+        class_mapping
+    )
     if unknown_values:
         raise ValueError(
             "El ráster MapBiomas contiene códigos no reconocidos: "
@@ -161,213 +216,24 @@ def write_mapbiomas_class_mapping(path, class_mapping):
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
-def ordered_test_windows(width, height, window_size):
-    from rasterio.windows import Window
-
-    window_width = min(window_size, width)
-    window_height = min(window_size, height)
-    if window_width < 2 or window_height < 2:
-        raise ValueError("El GeoTIFF es demasiado pequeño para probar MARKOV.")
-
-    offsets_x = list(range(0, width - window_width + 1, window_width))
-    offsets_y = list(range(0, height - window_height + 1, window_height))
-    if not offsets_x:
-        offsets_x = [0]
-    if not offsets_y:
-        offsets_y = [0]
-    center_x = width // 2
-    center_y = height // 2
-    offsets_x.sort(key=lambda value: abs(value + window_width // 2 - center_x))
-    offsets_y.sort(key=lambda value: abs(value + window_height // 2 - center_y))
-    return (
-        Window(col_off, row_off, window_width, window_height)
-        for row_off in offsets_y
-        for col_off in offsets_x
-    )
-
-
-def find_mapbiomas_test_window(datasets, window_size):
-    import numpy as np
-
-    for window in ordered_test_windows(
-        datasets[0].width,
-        datasets[0].height,
-        window_size,
-    ):
-        arrays = [dataset.read(1, window=window) for dataset in datasets]
-        if all(np.all(values != 0) and np.unique(values).size > 1 for values in arrays):
-            return window
-
-    raise RuntimeError(
-        "No se encontró una ventana MapBiomas con datos válidos y más de una "
-        "clase en los tres años."
-    )
-
-
-def find_ideam_test_window(cover_2013, change_2018, cover_2023, window_size):
-    import numpy as np
-
-    fallback_window = None
-    for window in ordered_test_windows(
-        cover_2023.width,
-        cover_2023.height,
-        window_size,
-    ):
-        initial = reclassify_ideam_annual_values(
-            cover_2013.read(1, window=window)
-        )
-        change_values = change_2018.read(1, window=window)
-        calibrated = reclassify_ideam_change_values(change_values, "end")
-        validation = reclassify_ideam_annual_values(
-            cover_2023.read(1, window=window)
-        )
-        maps = (initial, calibrated, validation)
-        if not all(set(np.unique(values)) >= {1, 2} for values in maps):
-            continue
-        if all(np.all(values != NODATA_VALUE) for values in maps):
-            return window
-        if fallback_window is None:
-            fallback_window = window
-
-    if fallback_window is not None:
-        return fallback_window
-
-    raise RuntimeError(
-        "No se encontró una ventana IDEAM con bosque y no bosque en 2013, "
-        "2018 y 2023."
-    )
-
-
-def parse_ideam_change_archive_name(archive_path):
-    prefix, separator, years = archive_path.stem.rpartition("_")
-    if not separator:
-        return None
-    prefix, separator, start_year = prefix.rpartition("_")
-    if (
-        prefix != "Cambio_Cobertura_Bosque_No_Bosque"
-        or not separator
-        or not start_year.isdigit()
-        or not years.isdigit()
-    ):
-        if archive_path.stem.startswith("Cambio_Cobertura_Bosque_No_Bosque_"):
-            raise ValueError(
-                "No se reconoce el nombre del archivo de cambio IDEAM: "
-                f"{archive_path.name}. El nombre debe terminar en _AAAA_AAAA.zip."
-            )
-        return None
-
-    start = int(start_year)
-    end = int(years)
-    if end <= start:
-        raise ValueError(
-            f"El intervalo IDEAM no es válido en {archive_path.name}: "
-            f"{start}-{end}."
-        )
-    return start, end
-
-
-def discover_ideam_change_archives():
-    archives = {}
-    for archive_path in IDEAM_DIR.glob(
-        "Cambio_Cobertura_Bosque_No_Bosque_*.zip"
-    ):
-        interval = parse_ideam_change_archive_name(archive_path)
-        if interval is None:
-            continue
-        if interval in archives:
-            raise ValueError(
-                "Hay más de un ZIP IDEAM para el intervalo "
-                f"{interval[0]}-{interval[1]}: "
-                f"{archives[interval].name} y {archive_path.name}. "
-                "Conserva una sola copia."
-            )
-        archives[interval] = archive_path
-    return sorted(archives.items())
-
-
-def ideam_change_raster_uri(archive_path):
-    import zipfile
-
-    with zipfile.ZipFile(archive_path) as archive:
-        raster_members = [
-            member
-            for member in archive.namelist()
-            if member.lower().endswith((".tif", ".tiff"))
-        ]
-    if len(raster_members) != 1:
-        raise ValueError(
-            f"Se esperaba un solo GeoTIFF en {archive_path.name}, "
-            f"pero se encontraron {len(raster_members)}."
-        )
-    return (
-        f"/vsizip/{archive_path.resolve().as_posix()}/"
-        f"{raster_members[0]}"
-    )
-
-
-def find_ideam_change_test_window(datasets, window_size):
-    import numpy as np
-
-    reference = datasets[0]
-    fallback_window = None
-    for window in ordered_test_windows(
-        reference.width,
-        reference.height,
-        window_size,
-    ):
-        has_both_classes = True
-        has_no_nodata = True
-        for dataset in datasets:
-            change_values = dataset.read(1, window=window)
-            initial = reclassify_ideam_change_values(
-                change_values,
-                "start",
-            )
-            final = reclassify_ideam_change_values(change_values, "end")
-            if not (
-                {1, 2} <= set(np.unique(initial))
-                and {1, 2} <= set(np.unique(final))
-            ):
-                has_both_classes = False
-                break
-            has_no_nodata &= bool(
-                np.all(initial != NODATA_VALUE)
-                and np.all(final != NODATA_VALUE)
-            )
-        if not has_both_classes:
-            continue
-        if has_no_nodata:
-            return window
-        if fallback_window is None:
-            fallback_window = window
-
-    if fallback_window is not None:
-        return fallback_window
-    raise RuntimeError(
-        "No se encontró una ventana IDEAM común con bosque y no bosque "
-        "en ambos extremos de todos los intervalos."
-    )
-
-
-def write_sample_raster(output_path, template, window, values, nodata):
+def write_raster(output_path, template, values, nodata):
     import rasterio
 
-    profile = {
-        "driver": "GTiff",
-        "width": int(window.width),
-        "height": int(window.height),
-        "count": 1,
-        "dtype": "uint8",
-        "crs": template.crs,
-        "transform": template.window_transform(window),
-        "nodata": nodata,
-        "compress": "LZW",
-    }
+    profile = template.profile.copy()
+    profile.update(
+        driver="GTiff",
+        width=template.width,
+        height=template.height,
+        count=1,
+        dtype="uint8",
+        nodata=nodata,
+        compress="LZW",
+    )
     with rasterio.open(output_path, "w", **profile) as output:
         output.write(values, 1)
 
 
-def discover_mapbiomas_jobs():
+def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
     import rasterio
 
     if not MAPBIOMAS_DIR.is_dir():
@@ -396,6 +262,11 @@ def discover_mapbiomas_jobs():
         }
         reference = datasets[STUDY_YEARS[0]]
         for year, dataset in datasets.items():
+            if dataset.nodata != 255:
+                raise ValueError(
+                    f"El GeoTIFF MapBiomas de {year} debe tener NoData 255; "
+                    f"se encontró {dataset.nodata}."
+                )
             if (
                 dataset.width != reference.width
                 or dataset.height != reference.height
@@ -407,44 +278,54 @@ def discover_mapbiomas_jobs():
                     "de los demás años."
                 )
 
-        window = find_mapbiomas_test_window(
-            [datasets[year] for year in STUDY_YEARS],
-            IDEAM_TEST_WINDOW_SIZE,
-        )
         samples = {
-            year: dataset.read(1, window=window)
+            year: dataset.read(1)
             for year, dataset in datasets.items()
         }
+        if class_mapping_path is None:
+            class_mapping = create_mapbiomas_class_mapping(samples.values())
+            output_tag = None
+        else:
+            class_mapping = read_mapbiomas_class_mapping(class_mapping_path)
+            validate_mapbiomas_class_mapping(class_mapping, samples.values())
+            output_tag = re.sub(
+                r"[^A-Za-z0-9_-]+",
+                "_",
+                Path(class_mapping_path).stem,
+            ).strip("_")
+            if not output_tag:
+                raise ValueError(
+                    "El nombre de la tabla de clases no puede producir un "
+                    "nombre de salida válido."
+                )
+
         jobs = []
         for start_year, end_year in ((2013, 2018), (2018, 2023)):
-            job_name = f"mapbiomas_{start_year}_{end_year}"
+            interval = f"{start_year}_{end_year}"
+            if period_filter != "all" and interval != period_filter:
+                continue
+            if output_tag is None:
+                job_name = f"mapbiomas_{interval}"
+            else:
+                job_name = f"mapbiomas_{output_tag}_{interval}"
             work_dir = PROCESSED_DIR / job_name
             work_dir.mkdir(parents=True, exist_ok=True)
             map_t1 = f"mapbiomas_{start_year}.tif"
             map_t2 = f"mapbiomas_{end_year}.tif"
-            class_mapping = create_mapbiomas_class_mapping(
-                (samples[start_year], samples[end_year])
-            )
-            write_sample_raster(
-                work_dir / map_t1,
-                reference,
-                window,
-                reclassify_mapbiomas_values(
-                    samples[start_year],
-                    class_mapping,
-                ),
-                nodata=0,
-            )
-            write_sample_raster(
-                work_dir / map_t2,
-                reference,
-                window,
-                reclassify_mapbiomas_values(
-                    samples[end_year],
-                    class_mapping,
-                ),
-                nodata=0,
-            )
+            years_to_write = {start_year, end_year}
+            if class_mapping_path is not None:
+                years_to_write.update(STUDY_YEARS)
+            for year in sorted(years_to_write):
+                output_name = f"mapbiomas_{year}.tif"
+                write_raster(
+                    work_dir / output_name,
+                    reference,
+                    reclassify_mapbiomas_values(
+                        samples[year],
+                        class_mapping,
+                    ),
+                    nodata=0,
+                )
             write_mapbiomas_class_mapping(
                 work_dir / "mapbiomas_class_mapping.csv",
                 class_mapping,
@@ -461,204 +342,218 @@ def discover_mapbiomas_jobs():
         return jobs
 
 
-def ideam_raster_uri(year):
-    archive_name, member_name = IDEAM_ARCHIVES[year]
-    archive_path = IDEAM_DIR / archive_name
-    if not archive_path.is_file():
-        raise FileNotFoundError(f"No se encontró el archivo IDEAM {archive_path}.")
-    return f"/vsizip/{archive_path.resolve().as_posix()}/{member_name}"
+def ideam_reclass_rules(reclass_type):
+    rules = {
+        "annual": ((1, 1, 1), (2, 2, 2), (0, 3, 3)),
+        "change_start": (
+            (1, 1, 1),
+            (1, 2, 2),
+            (2, 4, 4),
+            (2, 5, 5),
+            (0, 3, 3),
+        ),
+        "change_end": (
+            (1, 1, 1),
+            (2, 2, 2),
+            (1, 4, 4),
+            (2, 5, 5),
+            (0, 3, 3),
+        ),
+    }
+    if reclass_type not in rules:
+        raise ValueError(f"Tipo de reclasificación IDEAM no válido: {reclass_type}")
+
+    rows = [
+        f"{new} {minimum} {maximum}"
+        for new, minimum, maximum in rules[reclass_type]
+    ]
+    return "\n".join((*rows, "-9999", ""))
+
+
+def prepare_ideam_raster(idrisi, work_dir, source_path, output_name, reclass_type):
+    if not idrisi.SetWorkingDir(str(work_dir.resolve()) + os.sep):
+        raise RuntimeError(f"TerrSet no aceptó la carpeta de trabajo: {work_dir}")
+
+    source_name = f"{Path(output_name).stem}_source.rst"
+    source_raster = work_dir / source_name
+    if idrisi_raster_needs_import(source_path, source_raster):
+        for stale_path in (
+            source_raster,
+            source_raster.with_suffix(".rdc"),
+            source_raster.with_suffix(".ref"),
+        ):
+            if stale_path.exists():
+                stale_path.unlink()
+        run_module(
+            idrisi,
+            "GEOTIFF",
+            f"1*{source_path.resolve()}*{source_name}",
+        )
+    validate_idrisi_output(source_raster, "GEOTIFF")
+
+    rules_path = work_dir / f"{Path(output_name).stem}.rcl"
+    rules_path.write_text(ideam_reclass_rules(reclass_type), encoding="ascii")
+    output_path = work_dir / output_name
+    for stale_path in (
+        output_path,
+        output_path.with_suffix(".rdc"),
+        output_path.with_suffix(".ref"),
+    ):
+        if stale_path.exists():
+            stale_path.unlink()
+
+    reclass_parameters = "*".join(
+        ("I", source_name, output_name, "3", rules_path.name, "1")
+    )
+    run_module(idrisi, "RECLASS", reclass_parameters)
+    validate_idrisi_output(output_path, "RECLASS")
+
+
+def prepare_ideam_job_inputs(idrisi, job):
+    if job.name == "ideam_2013_2018":
+        raster_specs = (
+            (job.map_t1, IDEAM_FILENAMES[2013], "annual"),
+            (
+                job.map_t2,
+                IDEAM_FILENAMES["change_2017_2018"],
+                "change_end",
+            ),
+        )
+    elif job.name == "ideam_2018_2023":
+        raster_specs = (
+            (
+                job.map_t1,
+                IDEAM_FILENAMES["change_2017_2018"],
+                "change_start",
+            ),
+            (job.map_t2, IDEAM_FILENAMES[2023], "annual"),
+        )
+    else:
+        raise ValueError(f"Trabajo IDEAM no reconocido: {job.name}")
+
+    for output_name, source_name, reclass_type in raster_specs:
+        prepare_ideam_raster(
+            idrisi,
+            job.work_dir,
+            IDEAM_DIR / source_name,
+            output_name,
+            reclass_type,
+        )
 
 
 def discover_ideam_jobs():
+    import numpy as np
     import rasterio
-    from rasterio.enums import Resampling
-    from rasterio.vrt import WarpedVRT
 
-    change_archives = discover_ideam_change_archives()
-    if change_archives:
-        intervals = [interval for interval, _ in change_archives]
-        for previous, current in zip(intervals, intervals[1:]):
-            if current[0] > previous[1]:
-                print(
-                    "Aviso IDEAM: falta el intervalo "
-                    f"{previous[1]}-{current[0]}; no se generará un mapa "
-                    "de cambio para ese período."
-                )
-
-        with ExitStack() as stack:
-            source_datasets = [
-                (
-                    interval,
-                    stack.enter_context(
-                        rasterio.open(ideam_change_raster_uri(archive_path))
-                    ),
-                )
-                for interval, archive_path in change_archives
-            ]
-            reference = source_datasets[-1][1]
-            aligned_datasets = [
-                (
-                    interval,
-                    stack.enter_context(
-                        WarpedVRT(
-                            dataset,
-                            crs=reference.crs,
-                            transform=reference.transform,
-                            width=reference.width,
-                            height=reference.height,
-                            resampling=Resampling.nearest,
-                            src_nodata=dataset.nodata,
-                            dst_nodata=NODATA_VALUE,
-                        )
-                    ),
-                )
-                for interval, dataset in source_datasets
-            ]
-            window = find_ideam_change_test_window(
-                [dataset for _, dataset in aligned_datasets],
-                IDEAM_TEST_WINDOW_SIZE,
-            )
-            jobs = []
-            for (start_year, end_year), dataset in aligned_datasets:
-                change_values = dataset.read(1, window=window)
-                work_dir = PROCESSED_DIR / (
-                    f"ideam_{start_year}_{end_year}"
-                )
-                work_dir.mkdir(parents=True, exist_ok=True)
-                map_t1 = f"ideam_{start_year}.tif"
-                map_t2 = f"ideam_{end_year}.tif"
-                write_sample_raster(
-                    work_dir / map_t1,
-                    reference,
-                    window,
-                    reclassify_ideam_change_values(
-                        change_values,
-                        "start",
-                    ),
-                    nodata=NODATA_VALUE,
-                )
-                write_sample_raster(
-                    work_dir / map_t2,
-                    reference,
-                    window,
-                    reclassify_ideam_change_values(
-                        change_values,
-                        "end",
-                    ),
-                    nodata=NODATA_VALUE,
-                )
-                jobs.append(
-                    AnalysisJob(
-                        name=f"ideam_{start_year}_{end_year}",
-                        map_t1=map_t1,
-                        map_t2=map_t2,
-                        periods_between_maps=end_year - start_year,
-                        work_dir=work_dir,
-                    )
-                )
-            return jobs
-
-    archive_paths = [IDEAM_DIR / IDEAM_ARCHIVES[year][0] for year in STUDY_YEARS]
-    present_archives = [path for path in archive_paths if path.is_file()]
-    if not present_archives:
+    source_paths = {
+        year: IDEAM_DIR / filename
+        for year, filename in IDEAM_FILENAMES.items()
+    }
+    present_paths = [path for path in source_paths.values() if path.is_file()]
+    if not present_paths:
         return []
-    missing_archives = [path for path in archive_paths if not path.is_file()]
-    if missing_archives:
+    missing_paths = [path for path in source_paths.values() if not path.is_file()]
+    if missing_paths:
         raise FileNotFoundError(
-            "Faltan archivos IDEAM en "
-            f"{IDEAM_DIR}: {', '.join(path.name for path in missing_archives)}."
+            "Faltan recortes IDEAM en "
+            f"{IDEAM_DIR}: {', '.join(path.name for path in missing_paths)}."
         )
 
     with ExitStack() as stack:
-        cover_2013 = stack.enter_context(
-            rasterio.open(ideam_raster_uri(2013))
-        )
-        change_2018 = stack.enter_context(
-            rasterio.open(ideam_raster_uri(2018))
-        )
-        cover_2023 = stack.enter_context(
-            rasterio.open(ideam_raster_uri(2023))
-        )
-        aligned_2013 = stack.enter_context(
-            WarpedVRT(
-                cover_2013,
-                crs=cover_2023.crs,
-                transform=cover_2023.transform,
-                width=cover_2023.width,
-                height=cover_2023.height,
-                resampling=Resampling.nearest,
-                src_nodata=cover_2013.nodata,
-                dst_nodata=NODATA_VALUE,
-            )
-        )
-        aligned_change_2018 = stack.enter_context(
-            WarpedVRT(
-                change_2018,
-                crs=cover_2023.crs,
-                transform=cover_2023.transform,
-                width=cover_2023.width,
-                height=cover_2023.height,
-                resampling=Resampling.nearest,
-                src_nodata=change_2018.nodata,
-                dst_nodata=NODATA_VALUE,
-            )
-        )
-        window = find_ideam_test_window(
-            aligned_2013,
-            aligned_change_2018,
-            cover_2023,
-            IDEAM_TEST_WINDOW_SIZE,
-        )
-        samples = {
-            2013: reclassify_ideam_annual_values(
-                aligned_2013.read(1, window=window)
-            ),
-            2018: reclassify_ideam_change_values(
-                aligned_change_2018.read(1, window=window),
-                "end",
-            ),
-            2023: reclassify_ideam_annual_values(
-                cover_2023.read(1, window=window)
-            ),
+        datasets = {
+            key: stack.enter_context(rasterio.open(path))
+            for key, path in source_paths.items()
         }
-        jobs = []
-        for start_year, end_year in ((2013, 2018), (2018, 2023)):
-            job_name = f"ideam_{start_year}_{end_year}"
-            work_dir = PROCESSED_DIR / job_name
-            work_dir.mkdir(parents=True, exist_ok=True)
-            map_t1 = f"ideam_{start_year}.tif"
-            map_t2 = f"ideam_{end_year}.tif"
-            write_sample_raster(
-                work_dir / map_t1,
-                cover_2023,
-                window,
-                samples[start_year],
-                nodata=NODATA_VALUE,
-            )
-            write_sample_raster(
-                work_dir / map_t2,
-                cover_2023,
-                window,
-                samples[end_year],
-                nodata=NODATA_VALUE,
-            )
-            jobs.append(
-                AnalysisJob(
-                    name=job_name,
-                    map_t1=map_t1,
-                    map_t2=map_t2,
-                    periods_between_maps=end_year - start_year,
-                    work_dir=work_dir,
+        reference = datasets[2013]
+        for key, dataset in datasets.items():
+            if dataset.nodata != 0:
+                raise ValueError(
+                    f"El recorte IDEAM {key} debe tener NoData 0; "
+                    f"se encontró {dataset.nodata}."
                 )
+            if (
+                dataset.width != reference.width
+                or dataset.height != reference.height
+                or dataset.transform != reference.transform
+                or dataset.crs != reference.crs
+            ):
+                raise ValueError(
+                    f"El recorte IDEAM {key} no comparte cuadrícula con "
+                    "los demás años."
+                )
+
+        known_values = {
+            2013: {0, 1, 2, 3, 255},
+            "change_2017_2018": {0, 1, 2, 3, 4, 5, 255},
+            2023: {0, 1, 2, 3, 255},
+        }
+        for key, dataset in datasets.items():
+            values = set(np.unique(dataset.read(1)).tolist())
+            unknown_values = values - known_values[key]
+            if unknown_values:
+                raise ValueError(
+                    f"El recorte IDEAM {source_paths[key].name} contiene "
+                    "códigos no reconocidos: "
+                    + ", ".join(str(value) for value in sorted(unknown_values))
+                )
+
+    jobs = []
+    for start_year, end_year in ((2013, 2018), (2018, 2023)):
+        job_name = f"ideam_{start_year}_{end_year}"
+        work_dir = PROCESSED_DIR / job_name
+        work_dir.mkdir(parents=True, exist_ok=True)
+        jobs.append(
+            AnalysisJob(
+                name=job_name,
+                map_t1=f"ideam_{start_year}.rst",
+                map_t2=f"ideam_{end_year}.rst",
+                periods_between_maps=end_year - start_year,
+                work_dir=work_dir,
             )
-        return jobs
+        )
+    return jobs
 
 
 def validate_map_pair(job):
-    import rasterio
-
     first = job.work_dir / job.map_t1
     second = job.work_dir / job.map_t2
+    if first.suffix.lower() == ".rst" and second.suffix.lower() == ".rst":
+        def idrisi_geometry(raster_path):
+            descriptor_path = raster_path.with_suffix(".rdc")
+            if not descriptor_path.is_file():
+                raise FileNotFoundError(
+                    f"No se encontró el descriptor IDRISI {descriptor_path}."
+                )
+            fields = {}
+            for line in descriptor_path.read_text(
+                encoding="latin-1"
+            ).splitlines():
+                key, separator, value = line.partition(":")
+                if separator:
+                    fields[key.strip().lower()] = value.strip()
+            return {
+                key: fields.get(key)
+                for key in (
+                    "columns",
+                    "rows",
+                    "ref. units",
+                    "min. x",
+                    "max. x",
+                    "min. y",
+                    "max. y",
+                    "resolution",
+                )
+            }
+
+        if idrisi_geometry(first) != idrisi_geometry(second):
+            raise ValueError(
+                f"Los mapas IDRISI de entrada de {job.name} no comparten "
+                "cuadrícula y extensión."
+            )
+        return
+
+    import rasterio
+
     with rasterio.open(first) as raster_t1, rasterio.open(second) as raster_t2:
         if (
             raster_t1.width != raster_t2.width
@@ -760,13 +655,23 @@ def normalize_idrisi_reference(job):
         rdc_path.write_text("\n".join(lines) + "\n", encoding="latin-1")
 
 
-def discover_jobs(source_filter):
+def discover_jobs(source_filter, period_filter="all", mapbiomas_class_map=None):
     jobs = []
     if source_filter in ("all", "mapbiomas"):
-        jobs.extend(discover_mapbiomas_jobs())
+        jobs.extend(
+            discover_mapbiomas_jobs(
+                class_mapping_path=mapbiomas_class_map,
+                period_filter=period_filter,
+            )
+        )
 
     if source_filter in ("all", "ideam"):
-        jobs.extend(discover_ideam_jobs())
+        ideam_jobs = discover_ideam_jobs()
+        if period_filter != "all":
+            ideam_jobs = [
+                job for job in ideam_jobs if job.name.endswith(period_filter)
+            ]
+        jobs.extend(ideam_jobs)
 
     return jobs
 
@@ -778,6 +683,9 @@ def run_analysis(idrisi, job):
 
     for raster_name in (job.map_t1, job.map_t2):
         raster_path = job.work_dir / raster_name
+        if raster_path.suffix.lower() == ".rst":
+            validate_idrisi_output(raster_path, "RECLASS")
+            continue
         idrisi_raster_path = raster_path.with_suffix(".rst")
         if not raster_path.is_file():
             raise FileNotFoundError(f"No se encontró el GeoTIFF de entrada: {raster_path}")
@@ -860,11 +768,39 @@ def run_analysis(idrisi, job):
     print(f"Listo. Resultado: {output_path}")
 
 
+def prepare_mapbiomas_validation_raster(idrisi, job, year):
+    source_path = job.work_dir / f"mapbiomas_{year}.tif"
+    if not source_path.is_file():
+        raise FileNotFoundError(
+            f"No se encontró el mapa MapBiomas observado {source_path}."
+        )
+    working_dir = str(job.work_dir.resolve()) + os.sep
+    if not idrisi.SetWorkingDir(working_dir):
+        raise RuntimeError(f"TerrSet no aceptó la carpeta de trabajo: {working_dir}")
+
+    output_path = source_path.with_suffix(".rst")
+    if idrisi_raster_needs_import(source_path, output_path):
+        for stale_path in (
+            output_path,
+            output_path.with_suffix(".rdc"),
+            output_path.with_suffix(".ref"),
+        ):
+            if stale_path.exists():
+                stale_path.unlink()
+        print(f"Importando el mapa observado {source_path.name} a IDRISI...")
+        run_module(
+            idrisi,
+            "GEOTIFF",
+            f"1*{source_path.name}*{output_path.name}",
+        )
+    validate_idrisi_output(output_path, "GEOTIFF")
+    return output_path
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
-            "Detecta automáticamente los datos MapBiomas e IDEAM disponibles "
-            "y ejecuta flujos de prueba independientes con TerrSet."
+            "Procesa los recortes MapBiomas e IDEAM de Tibú con TerrSet."
         )
     )
     parser.add_argument(
@@ -873,11 +809,27 @@ def parse_args():
         default="all",
         help="Fuente de datos a probar; por defecto detecta ambas.",
     )
+    parser.add_argument(
+        "--period",
+        choices=("all", "2013_2018", "2018_2023"),
+        default="all",
+        help="Intervalo que se ejecuta; por defecto procesa ambos.",
+    )
+    parser.add_argument(
+        "--mapbiomas-class-map",
+        type=Path,
+        help=(
+            "CSV opcional con columnas source_code,target_code para "
+            "reclasificar clases originales MapBiomas."
+        ),
+    )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.mapbiomas_class_map and args.source == "ideam":
+        raise SystemExit("--mapbiomas-class-map requiere --source mapbiomas o all.")
     try:
         import win32com.client
         import rasterio
@@ -887,25 +839,40 @@ def main():
             "`python -m pip install -r requirements.txt`."
         ) from exc
 
-    jobs = discover_jobs(args.source)
+    jobs = discover_jobs(
+        args.source,
+        period_filter=args.period,
+        mapbiomas_class_map=args.mapbiomas_class_map,
+    )
     if not jobs:
         raise FileNotFoundError(
-            "No se encontraron datos de prueba. MapBiomas debe estar en "
-            f"{MAPBIOMAS_DIR} y los ZIP IDEAM en {IDEAM_DIR}."
+            "No se encontraron recortes. Se esperan tres GeoTIFF MapBiomas en "
+            f"{MAPBIOMAS_DIR} y tres GeoTIFF IDEAM en {IDEAM_DIR}."
         )
 
     print("Flujos de prueba detectados:")
     for job in jobs:
         print(f"- {job.name}: {job.work_dir}")
     print(
-        "Aviso: los resultados de estas ventanas de prueba son independientes "
-        "de 512 x 512 celdas, no son recortes de Tibú y no constituyen una "
-        "comparación espacial o temporal entre fuentes."
+        "Se procesarán los recortes completos de Tibú. IDEAM 2018 se derivará "
+        "del mapa de cambio 2017-2018 mediante RECLASS."
     )
 
     idrisi = win32com.client.Dispatch("IDRISI32.IdrisiAPIServer")
     for job in jobs:
+        if job.name.startswith("ideam_"):
+            prepare_ideam_job_inputs(idrisi, job)
         run_analysis(idrisi, job)
+        if (
+            args.mapbiomas_class_map
+            and job.name.startswith("mapbiomas_")
+            and job.name.endswith("_2013_2018")
+        ):
+            prepare_mapbiomas_validation_raster(
+                idrisi,
+                job,
+                STUDY_YEARS[-1],
+            )
 
 
 if __name__ == "__main__":
