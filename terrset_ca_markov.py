@@ -13,13 +13,9 @@ DATA_DIR = PROJECT_ROOT / "datos"
 PROCESSED_DIR = DATA_DIR / "processed" / "recortes_tibu"
 INPUT_DIR = DATA_DIR / "input"
 MAPBIOMAS_DIR = INPUT_DIR / "mapbiomas"
+MAPBIOMAS_HISTORICAL_DIR = INPUT_DIR / "mapbiomas_historical"
 IDEAM_DIR = INPUT_DIR / "ideam"
 
-STUDY_YEARS = (2013, 2018, 2023)
-MAPBIOMAS_FILENAMES = {
-    year: f"mapbiomas_tibu_{year}.tif"
-    for year in STUDY_YEARS
-}
 IDEAM_FILENAMES = {
     2013: "ideam_tibu_2013.tif",
     "change_2017_2018": "ideam_tibu_change_2017_2018.tif",
@@ -39,6 +35,7 @@ class AnalysisJob:
     map_t2: str
     periods_between_maps: int
     work_dir: Path
+    validation_year: int | None = None
 
 
 def run_module(idrisi, module_name, parameters):
@@ -236,23 +233,28 @@ def write_raster(output_path, template, values, nodata):
 def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
     import rasterio
 
-    if not MAPBIOMAS_DIR.is_dir():
-        return []
+    source_paths = {}
+    for input_dir in (MAPBIOMAS_DIR, MAPBIOMAS_HISTORICAL_DIR):
+        if not input_dir.is_dir():
+            continue
+        for path in input_dir.glob("mapbiomas_tibu_*.tif"):
+            match = re.fullmatch(r"mapbiomas_tibu_(\d{4})\.tif", path.name)
+            if match is None:
+                continue
+            year = int(match.group(1))
+            if year in source_paths:
+                raise ValueError(
+                    f"Hay más de un ráster MapBiomas para {year}: "
+                    f"{source_paths[year]} y {path}."
+                )
+            source_paths[year] = path
 
-    source_paths = {
-        year: MAPBIOMAS_DIR / filename
-        for year, filename in MAPBIOMAS_FILENAMES.items()
-    }
-    present_paths = [path for path in source_paths.values() if path.is_file()]
-    if not present_paths:
+    if not source_paths:
         return []
-    missing_years = [
-        year for year, path in source_paths.items() if not path.is_file()
-    ]
-    if missing_years:
-        raise FileNotFoundError(
-            "Faltan GeoTIFF MapBiomas para los años "
-            f"{', '.join(map(str, missing_years))} en {MAPBIOMAS_DIR}."
+    if len(source_paths) < 2:
+        raise ValueError(
+            "Se necesitan al menos dos GeoTIFF MapBiomas de años distintos "
+            f"en {MAPBIOMAS_DIR} o {MAPBIOMAS_HISTORICAL_DIR}."
         )
 
     with ExitStack() as stack:
@@ -260,7 +262,8 @@ def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
             year: stack.enter_context(rasterio.open(path))
             for year, path in source_paths.items()
         }
-        reference = datasets[STUDY_YEARS[0]]
+        years = sorted(datasets)
+        reference = datasets[years[0]]
         for year, dataset in datasets.items():
             if dataset.nodata != 255:
                 raise ValueError(
@@ -300,10 +303,14 @@ def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
                 )
 
         jobs = []
-        for start_year, end_year in ((2013, 2018), (2018, 2023)):
+        for start_year, end_year in zip(years, years[1:]):
             interval = f"{start_year}_{end_year}"
             if period_filter != "all" and interval != period_filter:
                 continue
+            periods_between_maps = end_year - start_year
+            validation_year = end_year + periods_between_maps
+            if validation_year not in datasets:
+                validation_year = None
             if output_tag is None:
                 job_name = f"mapbiomas_{interval}"
             else:
@@ -313,8 +320,8 @@ def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
             map_t1 = f"mapbiomas_{start_year}.tif"
             map_t2 = f"mapbiomas_{end_year}.tif"
             years_to_write = {start_year, end_year}
-            if class_mapping_path is not None:
-                years_to_write.update(STUDY_YEARS)
+            if validation_year is not None:
+                years_to_write.add(validation_year)
             for year in sorted(years_to_write):
                 output_name = f"mapbiomas_{year}.tif"
                 write_raster(
@@ -335,8 +342,9 @@ def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
                     name=job_name,
                     map_t1=map_t1,
                     map_t2=map_t2,
-                    periods_between_maps=end_year - start_year,
+                    periods_between_maps=periods_between_maps,
                     work_dir=work_dir,
+                    validation_year=validation_year,
                 )
             )
         return jobs
@@ -797,6 +805,21 @@ def prepare_mapbiomas_validation_raster(idrisi, job, year):
     return output_path
 
 
+def parse_period_argument(value):
+    if value == "all":
+        return value
+    if not re.fullmatch(r"\d{4}_\d{4}", value):
+        raise argparse.ArgumentTypeError(
+            "El período debe tener el formato AÑO_INICIAL_AÑO_FINAL."
+        )
+    start_year, end_year = map(int, value.split("_"))
+    if start_year >= end_year:
+        raise argparse.ArgumentTypeError(
+            "El año final del período debe ser posterior al año inicial."
+        )
+    return value
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
@@ -811,9 +834,12 @@ def parse_args():
     )
     parser.add_argument(
         "--period",
-        choices=("all", "2013_2018", "2018_2023"),
+        type=parse_period_argument,
         default="all",
-        help="Intervalo que se ejecuta; por defecto procesa ambos.",
+        help=(
+            "Intervalo inicio_fin (por ejemplo 2003_2008); por defecto "
+            "procesa todos los pares consecutivos disponibles."
+        ),
     )
     parser.add_argument(
         "--mapbiomas-class-map",
@@ -845,9 +871,16 @@ def main():
         mapbiomas_class_map=args.mapbiomas_class_map,
     )
     if not jobs:
+        if args.period != "all":
+            raise FileNotFoundError(
+                f"No se encontró el intervalo {args.period} para la fuente "
+                f"{args.source}."
+            )
         raise FileNotFoundError(
-            "No se encontraron recortes. Se esperan tres GeoTIFF MapBiomas en "
-            f"{MAPBIOMAS_DIR} y tres GeoTIFF IDEAM en {IDEAM_DIR}."
+            "No se encontraron intervalos para procesar. MapBiomas requiere "
+            "al menos dos GeoTIFF anuales consecutivos en "
+            f"{MAPBIOMAS_DIR} o {MAPBIOMAS_HISTORICAL_DIR}; IDEAM requiere "
+            f"sus tres GeoTIFF configurados en {IDEAM_DIR}."
         )
 
     print("Flujos de prueba detectados:")
@@ -866,12 +899,12 @@ def main():
         if (
             args.mapbiomas_class_map
             and job.name.startswith("mapbiomas_")
-            and job.name.endswith("_2013_2018")
+            and job.validation_year is not None
         ):
             prepare_mapbiomas_validation_raster(
                 idrisi,
                 job,
-                STUDY_YEARS[-1],
+                job.validation_year,
             )
 
 

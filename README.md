@@ -58,7 +58,7 @@ ninguna, informa las ubicaciones en las que buscó.
 
 ### MapBiomas Colombia, Colección 3
 
-Coloca los tres GeoTIFF recortados en `datos\input\mapbiomas`:
+Coloca los GeoTIFF recortados en `datos\input\mapbiomas`:
 
 ```text
 mapbiomas_tibu_2013.tif
@@ -66,9 +66,12 @@ mapbiomas_tibu_2018.tif
 mapbiomas_tibu_2023.tif
 ```
 
-El script comprueba que los tres compartan cuadrícula y recodifica las clases
-válidas a códigos consecutivos para TerrSet. Los valores 0 y 255 se tratan como
-fondo/NoData, no como clases. Cada intervalo incluye
+El script descubre los archivos `mapbiomas_tibu_AÑO.tif` en
+`datos\input\mapbiomas` y `datos\input\mapbiomas_historical`, los ordena por
+año y crea un trabajo por cada par consecutivo disponible. Se requieren al
+menos dos años. Todos los rásteres detectados deben compartir cuadrícula. Las
+clases válidas se recodifican a códigos consecutivos para TerrSet; 0 y 255 se
+tratan como fondo/NoData, no como clases. Cada intervalo incluye
 `mapbiomas_class_mapping.csv`, que conserva la correspondencia con los códigos
 originales.
 
@@ -94,6 +97,81 @@ La proyección binaria queda en
 El flujo conserva allí también `mapbiomas_2023.tif` reclasificado y lo importa
 a IDRISI como `mapbiomas_2023.rst` para usarlo como referencia observada.
 Con `--period 2013_2018` no ejecuta MARKOV para 2018–2023.
+
+Para ejecutar un intervalo histórico:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source mapbiomas `
+  --period 2003_2008 `
+  --mapbiomas-class-map "config\forest_no_forest.csv"
+```
+
+Cuando está disponible el mapa del siguiente período (en este ejemplo, 2013),
+el flujo también lo prepara e importa para validación. Cada proyección avanza
+un intervalo del mismo tamaño que el par de mapas de entrada; por ejemplo,
+2003–2008 proyecta a 2013.
+
+### Descargar y recortar años históricos adicionales
+
+Para ampliar la serie sin cambiar de producto, usa **MapBiomas Colombia,
+Colección 3.0**, la misma colección de los recortes actuales. La página oficial
+indica que su Toolkit permite descargar años de 1985 a 2024:
+
+- [Mapas de las colecciones y opciones de descarga](https://colombia.mapbiomas.org/descargas/mapas-de-las-colecciones/)
+- [Plataforma MapBiomas Colombia](https://plataforma.mapbiomas.org/projects/mapbiomas/colombia)
+- [Toolkit de descarga para geometrías propias en Google Earth Engine](https://code.earthengine.google.com/?scriptPath=users%2Fmapbiomascolombia%2Fuser-toolkit%3Amapbiomas-user-toolkit-lulc.js)
+
+Para la primera ampliación descarga **2003 y 2008**. Conserva los mapas ya
+preparados de 2013, 2018 y 2023. Así se podrán evaluar dos hindcasts de cinco
+años (2003–2008 para predecir 2013 y 2008–2013 para predecir 2018) y reservar
+2013–2018 para predecir 2023 como evaluación final, siempre que 2023 no se use
+para elegir parámetros. Esto crea pruebas históricas adicionales, pero no
+convierte IDEAM o MapBiomas en verdad de terreno independiente.
+
+Pasos recomendados:
+
+1. En la página oficial de MapBiomas, abre la plataforma y selecciona la capa
+   anual de **Cobertura y Uso del Suelo** de la **Colección 3.0**. Descarga los
+   años 2003 y 2008 en GeoTIFF. La página oficial ofrece los mapas anuales por
+   región/año y la opción de descarga en “Crear análisis”; para una geometría
+   personalizada también documenta el Toolkit de Google Earth Engine.
+2. Usa la misma geometría de Tibú que produjo los recortes actuales. Si
+   descargas el mapa nacional o una cobertura más amplia, recórtalo con esa
+   geometría en QGIS (`Ráster > Extracción > Recortar ráster por capa de
+   máscara`) y guarda una copia del original sin modificar.
+3. En QGIS, inspecciona el CRS, tamaño de píxel, extensión, valores de clase y
+   NoData del recorte. Para compararlo con la cuadrícula existente, reproyecta
+   solo si hace falta y fija la cuadrícula de referencia del proyecto; usa
+   vecino más cercano para conservar los códigos categóricos. No uses
+   interpolación bilineal/cúbica ni conviertas las clases antes de revisar su
+   correspondencia.
+4. Guarda los nuevos archivos inicialmente en
+   `datos\input\mapbiomas_historical` como
+   `mapbiomas_tibu_2003.tif` y `mapbiomas_tibu_2008.tif`. Conserva también la
+   URL, colección, fecha de descarga y nombres originales en una nota local.
+5. Guarda los recortes con los nombres indicados en
+   `datos\input\mapbiomas_historical`. El flujo ya descubre esta carpeta y
+   admite intervalos dinámicos; para ejecutar un período concreto usa
+   `--source mapbiomas --period AÑO_INICIAL_AÑO_FINAL`. Mantén las salidas
+   anteriores: cada intervalo genera su propia carpeta de trabajo.
+
+Los recortes 2003 y 2008 de este proyecto ya se generaron desde
+`INTEGRACION-COLOMBIA-COL3-2003.tif` y
+`INTEGRACION-COLOMBIA-COL3-2008.tif`, usando el límite municipal de Tibú del
+shapefile `MGN_MPIO_POLITICO.shp` (código `MPIO_CDPMP = 54810`). Están en
+`datos\input\mapbiomas_historical`. Ambos conservan la cuadrícula existente
+(2211 × 3286, EPSG:3116, 30 m; NoData 255). Una comprobación con el recorte
+existente de 2013 dio la misma cuadrícula y coincidencia en todos menos un
+píxel de borde; se conserva el recorte original de 2013 sin cambios.
+
+IDEAM también publica mapas de superficie de bosque natural. El catálogo actual
+incluye capas para 1990, 2000, 2005, 2010, 2012 y 2013–2025; el producto de
+cambio tiene sus propios períodos y leyenda. Consulta las [capas de superficie
+de bosque natural](https://bart.ideam.gov.co/smbyc/Superficie%20Cubierta%20Bosque%20Natural/Capas/)
+y las [capas de cambio](https://bart.ideam.gov.co/smbyc/Cambio%20en%20la%20superficie%20cubierta%20por%20bosque%20natural/Capas/).
+No descargues un año de IDEAM como si fuera el mismo producto MapBiomas ni
+combines períodos de cambio sin validar su leyenda, metodología y cuadrícula.
 
 ### IDEAM-SMByC
 
@@ -129,8 +207,8 @@ Los TIFF originales no se modifican.
 
 ## Qué hace cada ejecución
 
-El flujo prepara los intervalos 2013–2018 y 2018–2023 por separado para ambas
-fuentes. Para cada par:
+El flujo prepara un trabajo por cada par consecutivo MapBiomas detectado y los
+dos intervalos IDEAM configurados (2013–2018 y 2018–2023). Para cada par:
 
 1. Verifica clases, NoData y cuadrícula compartida.
 2. Recodifica MapBiomas o deriva los mapas IDEAM con `RECLASS`.
@@ -152,6 +230,8 @@ Cada análisis se guarda en una carpeta independiente:
 ```text
 datos\processed\recortes_tibu\mapbiomas_2013_2018
 datos\processed\recortes_tibu\mapbiomas_2018_2023
+datos\processed\recortes_tibu\mapbiomas_2003_2008
+datos\processed\recortes_tibu\mapbiomas_2008_2013
 datos\processed\recortes_tibu\ideam_2013_2018
 datos\processed\recortes_tibu\ideam_2018_2023
 ```
@@ -259,10 +339,12 @@ python -m pip install -r requirements.txt
 
 ### No se detectan los archivos
 
-Verifica que los tres GeoTIFF MapBiomas estén en `datos\input\mapbiomas` y los
-tres recortes IDEAM estén en `datos\input\ideam`, con los nombres indicados
-arriba. El script no procesa los ZIP ni los recortes con nombres originales
-directamente.
+Verifica que existan al menos dos GeoTIFF MapBiomas con nombres
+`mapbiomas_tibu_AÑO.tif` en `datos\input\mapbiomas` o
+`datos\input\mapbiomas_historical`, y que todos los años compartan la misma
+cuadrícula. Los tres recortes IDEAM deben estar en `datos\input\ideam`, con los
+nombres indicados arriba. El script no procesa los ZIP ni los recortes con
+nombres originales directamente.
 
 ### Error de activación COM `0x80080005`
 
@@ -290,7 +372,7 @@ TerrSet contiene documentación útil:
 
 - IDEAM, Sistema de Monitoreo de Bosques y Carbono: productos 2013, 2018 y
   2023 descargados desde el [catálogo BART IDEAM](https://bart.ideam.gov.co/cneideam/Capasgeo/).
-- MapBiomas Colombia, Colección 3.0 (2013, 2018 y 2023), descargado desde la
+- MapBiomas Colombia, Colección 3.0 (2003, 2008, 2013, 2018 y 2023), descargado desde la
   [carpeta pública de MapBiomas](https://drive.google.com/drive/folders/1J6FcSFzAAJLAIbFXWDA-Rq1GXCXM_M0F).
 - Para productos y períodos oficiales disponibles, consulta el
   [Geoportal Ambiental Institucional del IDEAM](https://www.ideam.gov.co/geoportal-ambiental-institucional)

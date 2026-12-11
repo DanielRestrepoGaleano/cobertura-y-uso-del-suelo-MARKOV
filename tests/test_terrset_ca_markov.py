@@ -1,3 +1,4 @@
+import argparse
 import os
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ from terrset_ca_markov import (
     ideam_reclass_rules,
     idrisi_raster_needs_import,
     normalize_idrisi_reference,
+    parse_period_argument,
     prepare_mapbiomas_validation_raster,
     prepare_ideam_raster,
     read_mapbiomas_class_mapping,
@@ -24,6 +26,18 @@ from terrset_ca_markov import (
     validate_mapbiomas_class_mapping,
     validate_idrisi_output,
 )
+
+
+class PeriodArgumentTests(unittest.TestCase):
+    def test_accepts_dynamic_period_and_all(self):
+        self.assertEqual(parse_period_argument("2003_2008"), "2003_2008")
+        self.assertEqual(parse_period_argument("all"), "all")
+
+    def test_rejects_invalid_or_reversed_periods(self):
+        for value in ("2003-2008", "2008_2003", "2003_2003"):
+            with self.subTest(value=value):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    parse_period_argument(value)
 
 
 class IdrisiRasterRefreshTests(unittest.TestCase):
@@ -171,6 +185,10 @@ class MapbiomasClassMappingTests(unittest.TestCase):
 
             with (
                 patch("terrset_ca_markov.MAPBIOMAS_DIR", input_dir),
+                patch(
+                    "terrset_ca_markov.MAPBIOMAS_HISTORICAL_DIR",
+                    root / "historical",
+                ),
                 patch("terrset_ca_markov.PROCESSED_DIR", processed_dir),
             ):
                 jobs = discover_mapbiomas_jobs(
@@ -188,6 +206,91 @@ class MapbiomasClassMappingTests(unittest.TestCase):
                 np.testing.assert_array_equal(ds.read(1), [[1, 2], [0, 0]])
             with rasterio.open(jobs[0].work_dir / "mapbiomas_2023.tif") as ds:
                 np.testing.assert_array_equal(ds.read(1), [[1, 2], [2, 0]])
+            self.assertEqual(jobs[0].validation_year, 2023)
+
+    def test_discovers_consecutive_years_in_current_and_historical_folders(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            input_dir = root / "input"
+            historical_dir = root / "historical"
+            input_dir.mkdir()
+            historical_dir.mkdir()
+            processed_dir = root / "processed"
+            mapping_path = root / "forest.csv"
+            mapping_path.write_text(
+                "source_code,target_code\n3,1\n13,2\n",
+                encoding="utf-8",
+            )
+            samples = {
+                2003: np.array([[3, 13], [0, 255]], dtype=np.uint8),
+                2008: np.array([[13, 3], [3, 0]], dtype=np.uint8),
+                2013: np.array([[3, 13], [13, 255]], dtype=np.uint8),
+                2018: np.array([[13, 13], [3, 3]], dtype=np.uint8),
+                2023: np.array([[3, 3], [13, 13]], dtype=np.uint8),
+            }
+            for year, values in samples.items():
+                directory = historical_dir if year < 2013 else input_dir
+                with rasterio.open(
+                    directory / f"mapbiomas_tibu_{year}.tif",
+                    "w",
+                    driver="GTiff",
+                    height=2,
+                    width=2,
+                    count=1,
+                    dtype="uint8",
+                    crs="EPSG:3116",
+                    transform=from_origin(1_000, 2_000, 30, 30),
+                    nodata=255,
+                ) as dataset:
+                    dataset.write(values, 1)
+
+            with (
+                patch("terrset_ca_markov.MAPBIOMAS_DIR", input_dir),
+                patch(
+                    "terrset_ca_markov.MAPBIOMAS_HISTORICAL_DIR",
+                    historical_dir,
+                ),
+                patch("terrset_ca_markov.PROCESSED_DIR", processed_dir),
+            ):
+                jobs = discover_mapbiomas_jobs(
+                    class_mapping_path=mapping_path,
+                )
+                selected_job = discover_mapbiomas_jobs(
+                    class_mapping_path=mapping_path,
+                    period_filter="2003_2008",
+                )
+
+            self.assertEqual(
+                [job.name for job in jobs],
+                [
+                    "mapbiomas_forest_2003_2008",
+                    "mapbiomas_forest_2008_2013",
+                    "mapbiomas_forest_2013_2018",
+                    "mapbiomas_forest_2018_2023",
+                ],
+            )
+            self.assertEqual(
+                [job.validation_year for job in jobs],
+                [2013, 2018, 2023, None],
+            )
+            self.assertEqual(
+                [job.periods_between_maps for job in jobs],
+                [5, 5, 5, 5],
+            )
+            self.assertEqual(
+                [job.name for job in selected_job],
+                ["mapbiomas_forest_2003_2008"],
+            )
+            with rasterio.open(
+                jobs[0].work_dir / "mapbiomas_2013.tif"
+            ) as dataset:
+                np.testing.assert_array_equal(
+                    dataset.read(1),
+                    [[1, 2], [2, 0]],
+                )
+            self.assertFalse(
+                (jobs[-1].work_dir / "mapbiomas_2028.tif").exists()
+            )
 
     def test_imports_binary_observed_map_for_validation(self):
         class FakeIdrisi:
