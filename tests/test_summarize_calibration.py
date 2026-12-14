@@ -163,6 +163,14 @@ class CalibrationSummaryTests(unittest.TestCase):
         self.assertEqual(tuple(rgb[1, 0]), (214, 196, 168))
         self.assertEqual(tuple(rgb[1, 1]), (200, 200, 200))
 
+    def test_class_colors_accept_configured_hex_colors(self):
+        values = np.array([[1, 2]], dtype=np.uint8)
+
+        rgb = _class_rgb(values, {1: "#123456", 2: "#abcdef"})
+
+        self.assertEqual(tuple(rgb[0, 0]), (18, 52, 86))
+        self.assertEqual(tuple(rgb[0, 1]), (171, 205, 239))
+
     def test_write_png_roundtrip(self):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "map.png"
@@ -298,6 +306,22 @@ class CalibrationSummaryTests(unittest.TestCase):
             )
             for relative_path in result["maps"].values():
                 self.assertTrue((root / "report" / relative_path).is_file())
+
+    def test_build_report_uses_configured_class_labels(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "runs"
+            self.create_run(root, "baseline", "2010_2015", 2020, 80.0)
+            output = Path(temporary_directory) / "report"
+
+            build_report(
+                root,
+                output,
+                class_labels={1: "Forest", 2: "Nonforest"},
+            )
+
+            content = (output / "index.html").read_text(encoding="utf-8")
+            self.assertIn("F1 Forest", content)
+            self.assertIn("F1 Nonforest", content)
 
     def test_build_report_is_reproducible(self):
         with TemporaryDirectory() as temporary_directory:

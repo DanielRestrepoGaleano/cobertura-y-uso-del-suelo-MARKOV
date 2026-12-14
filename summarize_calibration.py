@@ -14,6 +14,8 @@ import numpy as np
 import rasterio
 from rasterio.enums import Resampling
 
+from case_config import load_case_config
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_RESULTS_DIR = PROJECT_ROOT / "datos" / "processed" / "recortes_tibu"
 
@@ -240,9 +242,28 @@ def _write_png(path, rgb):
         output.write(chunk(b"IEND", b""))
 
 
-def _class_rgb(values):
+def _color_rgb(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(character * 2 for character in text)
+    if len(text) != 6:
+        return None
+    try:
+        return tuple(int(text[index : index + 2], 16) for index in (0, 2, 4))
+    except ValueError:
+        return None
+
+
+def _class_rgb(values, class_colors=None):
+    colors = dict(_CLASS_COLORS)
+    for code, value in (class_colors or {}).items():
+        rgb = _color_rgb(value)
+        if rgb is not None:
+            colors[int(code)] = rgb
     rgb = np.full((*values.shape, 3), 120, dtype=np.uint8)
-    for code, color in _CLASS_COLORS.items():
+    for code, color in colors.items():
         rgb[values == code] = color
     return rgb
 
@@ -284,7 +305,7 @@ def _map_filename(result, kind):
     return re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_") + ".png"
 
 
-def _generate_maps(results, output_dir):
+def _generate_maps(results, output_dir, class_colors=None):
     maps_dir = Path(output_dir) / "maps"
     maps_dir.mkdir(parents=True, exist_ok=True)
 
@@ -307,15 +328,24 @@ def _generate_maps(results, output_dir):
 
         if prediction is not None:
             name = _map_filename(result, "proyeccion")
-            _write_png(maps_dir / name, _class_rgb(prediction))
+            _write_png(
+                maps_dir / name,
+                _class_rgb(prediction, class_colors),
+            )
             maps["projection"] = f"maps/{name}"
         if reference is not None:
             name = _map_filename(result, "observado")
-            _write_png(maps_dir / name, _class_rgb(reference))
+            _write_png(
+                maps_dir / name,
+                _class_rgb(reference, class_colors),
+            )
             maps["reference"] = f"maps/{name}"
         if baseline is not None:
             name = _map_filename(result, "inicial")
-            _write_png(maps_dir / name, _class_rgb(baseline))
+            _write_png(
+                maps_dir / name,
+                _class_rgb(baseline, class_colors),
+            )
             maps["baseline"] = f"maps/{name}"
 
         disagreement_path = result.get("disagreement_map")
@@ -339,7 +369,9 @@ def _generate_maps(results, output_dir):
         result["maps"] = maps
 
 
-def _maps_html(results):
+def _maps_html(results, class_labels=None, class_colors=None):
+    class_labels = class_labels or {1: "Bosque", 2: "No bosque"}
+    class_colors = class_colors or {1: "#2e7d32", 2: "#d6c4a8"}
     titles = (
         ("projection", "Proyección"),
         ("reference", "Observado"),
@@ -374,8 +406,10 @@ def _maps_html(results):
         return ""
     legend = (
         '<p class="legend">'
-        '<span><span class="swatch" style="background:#2e7d32"></span>Bosque</span>'
-        '<span><span class="swatch" style="background:#d6c4a8"></span>No bosque</span>'
+        f'<span><span class="swatch" style="background:{_svg_text(class_colors.get(1, "#2e7d32"))}"></span>'
+        f'{_svg_text(class_labels.get(1, "Bosque"))}</span>'
+        f'<span><span class="swatch" style="background:{_svg_text(class_colors.get(2, "#d6c4a8"))}"></span>'
+        f'{_svg_text(class_labels.get(2, "No bosque"))}</span>'
         '<span><span class="swatch" style="background:#c62828"></span>Desacuerdo</span>'
         '<span><span class="swatch" style="background:#1565c0"></span>Cambio inverso</span>'
         '</p>'
@@ -590,12 +624,19 @@ def _write_csv(path, results):
         )
 
 
-def build_report(results_dir, output_dir):
+def build_report(
+    results_dir,
+    output_dir,
+    class_labels=None,
+    class_colors=None,
+):
+    class_labels = class_labels or {1: "Bosque", 2: "No bosque"}
+    class_colors = class_colors or {1: "#2e7d32", 2: "#d6c4a8"}
     results = collect_results(results_dir)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    _generate_maps(results, output_dir)
-    maps_html = _maps_html(results)
+    _generate_maps(results, output_dir, class_colors)
+    maps_html = _maps_html(results, class_labels, class_colors)
     matrices_html = _matrix_html(results)
     csv_path = output_dir / "calibration_summary.csv"
     accuracy_svg = _draw_bar_chart(
@@ -683,7 +724,7 @@ ajuste del modelo.</p>
 <table><thead><tr><th>Fuente</th><th>Ensayo</th><th>Intervalo</th><th>Referencia</th>
 <th>Uso</th><th>Error proporcional</th><th>Iteraciones CA</th><th>Filtro</th>
 <th>Modelo</th><th>Persistencia</th><th>Diferencia (pp)</th>
-<th>Q</th><th>A</th><th>FoM</th><th>F1 bosque</th><th>F1 no bosque</th></tr></thead>
+<th>Q</th><th>A</th><th>FoM</th><th>F1 {_svg_text(class_labels.get(1, "Bosque"))}</th><th>F1 {_svg_text(class_labels.get(2, "No bosque"))}</th></tr></thead>
 <tbody>{''.join(table_rows)}</tbody></table>
 {maps_html}
 {matrices_html}
@@ -730,13 +771,32 @@ def parse_args():
             "<results-dir>\\calibration_report."
         ),
     )
+    parser.add_argument(
+        "--case-config",
+        type=Path,
+        help=(
+            "Configuración del caso para etiquetas y colores de clases; "
+            "por defecto usa Bosque/No bosque."
+        ),
+    )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    class_labels = None
+    class_colors = None
+    if args.case_config is not None:
+        case_config = load_case_config(args.case_config)
+        class_labels = case_config.class_labels
+        class_colors = case_config.class_colors
     output_dir = args.output_dir or args.results_dir / "calibration_report"
-    html_path, csv_path = build_report(args.results_dir, output_dir)
+    html_path, csv_path = build_report(
+        args.results_dir,
+        output_dir,
+        class_labels=class_labels,
+        class_colors=class_colors,
+    )
     print(f"Informe visual: {html_path.resolve()}")
     print(f"Resumen tabular: {csv_path.resolve()}")
 

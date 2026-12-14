@@ -104,11 +104,12 @@ archivo de configuración. Ejemplo actual: `configs/tibu_case.json` usa
 ```
 
 **Estado de la extracción:** el caso controla rutas, patrones de nombres,
-mapeo, etiquetas, intervalos IDEAM legados/automáticos y pesos/drivers MCE.
+mapeo, etiquetas, intervalos IDEAM legados/automáticos, pesos/drivers MCE y
+etiquetas/colores del reporte (`summarize_calibration.py --case-config`).
 Siguen pendientes: adaptadores de otras fuentes, idoneidad para N clases, la
-automatización de drivers y el reporte con etiquetas configurables. No cambies
-las clases a más de dos todavía: `--mce`, el reporte y parte de la validación
-mantienen supuestos binarios. La meta es quitar esos supuestos sin romper Tibú.
+automatización de drivers y el reporte/CSV para N clases. No cambies las clases
+a más de dos todavía: `--mce`, el reporte y parte de la validación mantienen
+supuestos binarios. La meta es quitar esos supuestos sin romper Tibú.
 
 En `weights.json`, `driver_types` permite declarar si cada driver es
 `distance`, `edge` o `slope`; `mce_suitability.py` ya no busca nombres fijos de
@@ -603,15 +604,19 @@ anteriores:
 
 ```powershell
 .\.venv\Scripts\python.exe summarize_calibration.py `
-  --results-dir "datos\processed\recortes_tibu"
+  --results-dir "datos\processed\recortes_tibu" `
+  --case-config "configs\tibu_case.json"
 ```
+
+`--case-config` es opcional: toma las etiquetas y colores de las clases del
+caso. Sin él, el informe usa `Bosque`/`No bosque`.
 
 Abre `datos\processed\recortes_tibu\calibration_report\index.html`. Incluye
 gráficos SVG de exactitud general frente a persistencia y FoM, además de una
-tabla CSV con resultados y parámetros. Los informes marcan 2023 como holdout:
-úsalo para la comprobación final, no para seleccionar la configuración. La
-herramienta organiza las comparaciones, pero no selecciona parámetros
-automáticamente.
+tabla CSV con resultados y parámetros. Los informes marcan 2024 como holdout
+principal (2023 en el legado): úsalo para la comprobación final, no para
+seleccionar la configuración. La herramienta organiza las comparaciones, pero
+no selecciona parámetros automáticamente.
 
 Para abrir el informe desde PowerShell:
 
