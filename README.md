@@ -39,22 +39,36 @@ En VS Code, selecciona el intérprete de `.venv`.
 
 ## Ejecutar sin editar rutas
 
-Desde la raíz del repositorio:
+Desde la raíz del repositorio, con `.venv` configurado:
+
+> **Cuidado:** la ejecución sin `--period` procesa todos los trabajos
+> disponibles y, sin `--run-label`, usa las carpetas estándar que pueden
+> contener resultados previos. Inspecciona `datos\processed\recortes_tibu`
+> antes de lanzarla. Para conservar corridas y comparar parámetros, usa
+> `--period` y una etiqueta nueva.
 
 ```powershell
-python terrset_ca_markov.py
+.\.venv\Scripts\python.exe terrset_ca_markov.py
 ```
 
-Por defecto, el script detecta y prueba todas las fuentes disponibles. Para
-probar una sola:
+Por defecto, el script procesa las fuentes y trabajos disponibles. Para limitar
+la ejecución a una sola fuente:
 
 ```powershell
-python terrset_ca_markov.py --source mapbiomas
-python terrset_ca_markov.py --source ideam
+.\.venv\Scripts\python.exe terrset_ca_markov.py --source mapbiomas
+.\.venv\Scripts\python.exe terrset_ca_markov.py --source ideam
 ```
 
-Si una fuente no está disponible, el script procesa la otra. Si no encuentra
-ninguna, informa las ubicaciones en las que buscó.
+Con `--source all` (el valor predeterminado), el script procesa la fuente que
+esté disponible; si no encuentra trabajos de ninguna fuente, informa las
+ubicaciones revisadas. Si se selecciona una sola fuente, esta debe tener los
+archivos requeridos.
+
+Consulta los argumentos disponibles sin iniciar TerrSet:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py --help
+```
 
 ### MapBiomas Colombia, Colección 3
 
@@ -83,7 +97,7 @@ no bosque (2). El flujo valida que la tabla cubra las clases presentes y
 escribe los resultados en carpetas separadas, sin sobrescribir las salidas de
 nueve clases.
 
-Ejecuta solo el intervalo de calibración:
+Ejecuta solo el intervalo 2013–2018:
 
 ```powershell
 .\.venv\Scripts\python.exe terrset_ca_markov.py `
@@ -175,12 +189,12 @@ combines períodos de cambio sin validar su leyenda, metodología y cuadrícula.
 
 ### IDEAM-SMByC
 
-Coloca los tres recortes en `datos\input\ideam` con estos nombres:
+Los recortes anuales van en `datos\input\ideam` como `ideam_tibu_<año>.tif`
+(serie 2013–2024; faltan 2018 y 2021, ver “Serie anual IDEAM y limitación del
+2018”). El mapa de cambio se llama:
 
 ```text
-ideam_tibu_2013.tif
 ideam_tibu_change_2017_2018.tif
-ideam_tibu_2023.tif
 ```
 
 El mapa 2017–2018 contiene estas clases:
@@ -205,10 +219,94 @@ El código 3 y el NoData 0 permanecen como fondo. El mapa de 2013 y el de 2023
 se reclasifican también en TerrSet a bosque (1), no bosque (2) y fondo (0).
 Los TIFF originales no se modifican.
 
+#### Serie anual IDEAM y limitación del 2018
+
+La serie anual IDEAM-SMByC 2013–2024 se recortó a la cuadrícula de Tibú y quedó
+en `datos\input\ideam\ideam_tibu_<año>.tif`. La serie queda incompleta en 2018 y
+2021 porque los paquetes de descarga de BART no incluyen el TIFF anual:
+
+- 2018: el paquete trae el mapa de cambio 2017–2018 (`V5`) y los metadatos del
+  anual, pero no el `SBQ...2018.tif`.
+- 2021: el paquete trae solo metadatos, mapas y estilos, sin el TIFF anual.
+
+El mapa de 2018 derivado del producto de cambio **no es comparable con la serie
+anual**. Con la misma leyenda binaria, el 2018 derivado tiene 1.532.533 píxeles
+de bosque; el anual de 2017 tiene 1.392.519 y el de 2019, 1.442.599. El producto
+de cambio (`V5`) usa una definición/versión distinta de la de los anuales
+(`V6/V7/V8`); no es un problema de unos píxeles.
+
+Por eso, el diseño principal vigente pasa a **2014–2019 → 2024** con mapas
+anuales de ambas fuentes y 2024 como holdout. Los intervalos 2013–2018 → 2023 y
+2018–2023 se conservan como **legado/sensibilidad** y no deben presentarse como
+la validación principal. El código ya acepta `--period 2014_2019` (y
+`2019_2024`) con anuales IDEAM; los intervalos 2013–2018/2018–2023 siguen como
+legado.
+
+El diseño principal se ejecuta con un período explícito; por ejemplo:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source all `
+  --period 2014_2019 `
+  --mapbiomas-class-map "config\forest_no_forest.csv" `
+  --proportional-error 0 `
+  --run-label <etiqueta_nueva>
+```
+
+Los comandos siguientes son el flujo IDEAM **legado** (2013–2018 y 2018–2023):
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source ideam `
+  --period 2013_2018
+
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source ideam `
+  --period 2018_2023
+```
+
+Para validar una proyección IDEAM contra el año observado, usa
+`validate_landcover.py` con la proyección, el mapa observado y el mapa inicial
+del período proyectado, como se muestra en [Validar una
+proyección](#validar-una-proyección).
+
+### DEM y pendiente (Copernicus GLO-30)
+
+Para la capa de idoneidad se usa el **Copernicus DEM GLO-30** (30 m), disponible
+en AWS Open Data:
+
+- Bucket: `https://copernicus-dem-30m.s3.amazonaws.com/`
+- Tiles descargados para Tibú (1° × 1°): `N08_00_W073_00`, `N08_00_W074_00`,
+  `N09_00_W073_00`, `N09_00_W074_00`.
+- Los cuatro GeoTIFF suman ~181 MB; se guardan en `datos/input/dem/` (excluidos
+  de Git).
+- Cita/licencia: **© DLR e.V. 2010-2014 and © Airbus DS GmbH 2018; ESA
+  Copernicus DEM GLO-30**, distribuido por AWS Open Data. Es gratuito con
+  atribución; no es dominio público.
+
+Procesamiento reproducible:
+
+```powershell
+gdalbuildvrt tibu_dem.vrt datos\input\dem\*.tif
+gdalwarp -t_srs EPSG:3116 -tr 30 30 `
+  -te 1110390 1404360 1176720 1502940 -r bilinear `
+  -dstnodata -9999 tibu_dem.vrt tibu_dem.tif
+gdaldem slope tibu_dem.tif slope.tif -alg Horn -p
+```
+
+- Salida alineada a la cuadrícula del proyecto: 2211 × 3286, 30 m, EPSG:3116.
+- `tibu_dem.tif` y `slope.tif` quedan en
+  `datos/processed/recortes_tibu/mce/drivers/` (excluidos de Git).
+- Pendiente en porcentaje (Horn), NoData `-9999`; rango útil 0–337 %.
+- El MGN no trae DEM; las curvas de nivel no se usaron para no interpolar un
+  DEM sin validación.
+- No hay PNN/resguardo en el MGN; esa restricción queda pendiente y documentada.
+
 ## Qué hace cada ejecución
 
-El flujo prepara un trabajo por cada par consecutivo MapBiomas detectado y los
-dos intervalos IDEAM configurados (2013–2018 y 2018–2023). Para cada par:
+Con `--period`, el flujo prepara exactamente ese intervalo para MapBiomas e
+IDEAM (anuales). Sin `--period`, usa los pares consecutivos MapBiomas y los
+intervalos IDEAM legado (2013–2018 y 2018–2023). Para cada par:
 
 1. Verifica clases, NoData y cuadrícula compartida.
 2. Recodifica MapBiomas o deriva los mapas IDEAM con `RECLASS`.
@@ -221,7 +319,259 @@ Los parámetros `PROPORTIONAL_ERROR = 0.15`, `BACKGROUND_OPTION = 1`,
 [`terrset_ca_markov.py`](terrset_ca_markov.py). No son una calibración para el
 artículo. La opción de fondo 1 mantiene como cero las celdas de fondo/NoData;
 `CA_FILTER_TYPE = 1` usa el filtro estándar 5 × 5. Las iteraciones de CA_MARKOV
-no representan años.
+no representan años. Los tres parámetros de MARKOV/CA_MARKOV se pueden
+sobrescribir desde la CLI; si se cambian, hay que proporcionar una etiqueta de
+ensayo nueva para mantener los resultados aislados.
+
+### Ensayos de calibración y comparación visual
+
+Cada ensayo etiquetado queda bajo
+`datos\processed\recortes_tibu\calibration_runs\<etiqueta>`, con manifiesto
+`experiment.json`. El script valida automáticamente la proyección contra el
+mapa observado siguiente y calcula una referencia de persistencia (mantener el
+mapa inicial sin cambios). También escribe `disagreement_map.tif` para la
+proyección. Una misma etiqueta puede agrupar distintos períodos de una
+configuración; el directorio concreto de cada período debe ser nuevo y no se
+puede ejecutar dos veces con la misma etiqueta y período.
+
+Si TerrSet terminó el modelo pero falló la generación de informes, puedes
+revalidar un período ya calculado sin volver a ejecutar MARKOV/CA_MARKOV. Usa la
+misma etiqueta y especifica el intervalo afectado:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --period 2003_2008 `
+  --run-label candidato_pe010 `
+  --revalidate-existing
+```
+
+La revalidación usa los rásteres `.rst` importados por TerrSet para mantener la
+misma cuadrícula y referencia espacial. Si falta la importación del mapa
+observado, la realiza con GEOTIFF, pero no vuelve a ejecutar MARKOV ni
+CA_MARKOV.
+
+Ejecuta **solo los dos períodos de calibración** por cada configuración. Usa la
+misma etiqueta para agrupar los dos intervalos del ensayo:
+
+Los siguientes nombres de etiqueta son ejemplos. Antes de ejecutar, confirma
+que no exista ya la carpeta correspondiente a ese período/configuración.
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source mapbiomas `
+  --period 2003_2008 `
+  --mapbiomas-class-map "config\forest_no_forest.csv" `
+  --run-label actual
+
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source mapbiomas `
+  --period 2008_2013 `
+  --mapbiomas-class-map "config\forest_no_forest.csv" `
+  --run-label actual
+```
+
+Para un ensayo candidato, cambia **un parámetro a la vez**, usa otra etiqueta y
+repite ambos intervalos. Por ejemplo, `0.10` ilustra la sintaxis de un ensayo;
+no es una recomendación de valor óptimo:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source mapbiomas `
+  --period 2003_2008 `
+  --mapbiomas-class-map "config\forest_no_forest.csv" `
+  --proportional-error 0.10 `
+  --run-label candidato_pe
+```
+
+Para comparar el mismo candidato en el segundo intervalo, ejecuta el período
+2008–2013 con la misma etiqueta. Esto crea otra carpeta de trabajo bajo la
+misma configuración:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source mapbiomas `
+  --period 2008_2013 `
+  --mapbiomas-class-map "config\forest_no_forest.csv" `
+  --proportional-error 0.10 `
+  --run-label candidato_pe
+```
+
+Para ensayar 15 iteraciones de CA_MARKOV manteniendo el error proporcional
+predeterminado, utiliza otra etiqueta y luego repite ambos intervalos con ella:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source mapbiomas `
+  --period 2003_2008 `
+  --mapbiomas-class-map "config\forest_no_forest.csv" `
+  --ca-iterations 15 `
+  --run-label candidato_ca15
+```
+
+Los valores admitidos por TerrSet dependen del módulo instalado. En particular,
+usa solo códigos de filtro `--ca-filter-type` documentados para esa versión;
+el valor predeterminado es 1. Los parámetros configurables son:
+
+| Opción | Módulo | Predeterminado |
+|---|---|---:|
+| `--proportional-error` | MARKOV | 0.15 |
+| `--ca-iterations` | CA_MARKOV | 10 |
+| `--ca-filter-type` | CA_MARKOV | 1 |
+
+**No repitas un período en una carpeta ya existente.** Una etiqueta agrupa
+trabajos de la misma configuración y puede usarse para distintos períodos, pero
+cada carpeta `calibration_runs\<etiqueta>\<trabajo>` debe ser nueva. Si una
+ejecución se interrumpe y deja una carpeta parcial, no la borres ni la reutilices
+sin revisar sus archivos: cambia la etiqueta para un nuevo modelado. Si el
+modelo terminó y solo falló la generación de informes, usa la opción de
+revalidación descrita en esta sección.
+
+### Línea base 2014–2019 → 2024 (sin idoneidad)
+
+Corrida del 11 de diciembre de 2026 con mapas anuales de ambas fuentes,
+`--proportional-error 0` y etiqueta `anual_2014_2024_b`. El holdout es 2024.
+
+| Fuente | Modelo | Persistencia | Δ (pp) | Q | A | FoM | F1 bosque | F1 no bosque | Válidos |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| MapBiomas | 80.51 % | 84.80 % | −4.30 | 0.21 % | 19.29 % | 5.00 % | 79.40 % | 81.51 % | 2,956,274 |
+| IDEAM | 85.01 % | 84.59 % | +0.42 | 8.98 % | 6.01 % | 7.20 % | 82.32 % | 86.99 % | 2,956,677 |
+
+Con `--proportional-error 0`, las probabilidades de transición de MARKOV
+coinciden con el cruce observado 2014→2019: MapBiomas 0.1714/0.0619 e IDEAM
+0.1971/0.1513. El CA sigue aplicando sobre todo el cambio neto: MapBiomas no
+gana bosque (0 ganancias, 187.640 pérdidas) e IDEAM solo 685 ganancias frente a
+55.596 pérdidas. Por eso la FoM es baja y los cambios omitidos son ~419.000 y
+~421.000. Una prueba sintética con 300 pérdidas y 100 ganancias produjo 160
+pérdidas y 0 ganancias: confirma que el CA aplica solo el cambio neto. Con una
+idoneidad espacial de prueba (gradiente), la misma corrida produjo 270 pérdidas
+y 110 ganancias (MARKOV esperaba 267/111): la idoneidad es la pieza que falta
+para que el CA asigne transiciones brutas. La tabla anterior es la **línea base
+sin idoneidad**; el siguiente paso es MCE.
+La comparación de fuentes muestra el contraste Q/A: MapBiomas acierta
+la cantidad (Q 0.21 %) pero localiza mal (A 19.29 %); IDEAM localiza mejor
+(A 6.01 %) pero falla la cantidad (Q 8.98 %). Ambas quedan por debajo de FoM 8 %.
+La serie IDEAM mezcla versiones del producto (2014 es `V6`; 2019 y 2024 son
+`V8`); la comparación debe interpretarse con esa salvedad.
+
+### Idoneidad logística (MCE) 2014–2019 → 2024
+
+Corrida del 11 de diciembre de 2026 con etiqueta `anual_2014_2024_mce`,
+`--proportional-error 0` y `--mce`. La idoneidad es la probabilidad logística de
+pérdida entrenada con MapBiomas 2014→2019 sobre cinco drivers (vías, urbanos,
+ríos, borde forestal 2014 y pendiente Copernicus); se escribe
+`bosque = 1 − p` y `no bosque = p`. Los pesos se mantienen fijos para ambas
+fuentes; solo el borde se recalcula con el mapa inicial de cada una.
+
+| Fuente | Configuración | Modelo | Persistencia | Δ (pp) | Q | A | FoM | F1 bosque | F1 no bosque |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MapBiomas | Sin idoneidad (`anual_2014_2024_b`) | 80.51 % | 84.80 % | −4.30 | 0.21 % | 19.29 % | 5.00 % | 79.40 % | 81.51 % |
+| MapBiomas | Logística (`anual_2014_2024_mce`) | 78.47 % | 84.80 % | −6.33 | 0.21 % | 21.32 % | **11.76 %** | 77.24 % | 79.57 % |
+| IDEAM | Sin idoneidad (`anual_2014_2024_b`) | 85.01 % | 84.59 % | +0.42 | 8.98 % | 6.01 % | 7.20 % | 82.32 % | 86.99 % |
+| IDEAM | Logística (`anual_2014_2024_mce`) | 78.50 % | 84.59 % | −6.09 | 8.99 % | 12.51 % | **17.35 %** | 74.65 % | 81.34 % |
+
+La idoneidad **sí restaura las transiciones brutas**: MapBiomas pasa de 187.640
+pérdidas/0 ganancias a 272.310/84.670; IDEAM pasa de 55.596/685 a
+250.841/196.112. La observación 2019→2024 es 321.485/127.724 en MapBiomas y
+388.097/67.546 en IDEAM. El CA deja de ser un asignador neto.
+
+El costo es un intercambio: **la FoM sube** (MapBiomas 5,00→11,76; IDEAM
+7,20→17,35), pero **la exactitud global y la F1 bajan** y **A empeora**, porque
+el modelo ahora predice cambios que antes no predecía y genera más falsas
+alarmas. **Q no cambia** (MapBiomas 0,21 %; IDEAM 8,99 %): la cantidad la fija
+MARKOV. En IDEAM, Q sigue alto porque la matriz 2014→2019 subestima la pérdida
+neta observada 2019→2024; la idoneidad no puede corregir esa demanda. Por eso la
+MCE debe presentarse como una configuración de **detección de cambios**, no como
+una mejora de exactitud global, y compararse con la línea base sin idoneidad; no
+se elige con 2024.
+
+Reproducción:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --source all `
+  --period 2014_2019 `
+  --mapbiomas-class-map "config\forest_no_forest.csv" `
+  --proportional-error 0 `
+  --run-label anual_2014_2024_mce `
+  --mce
+```
+
+`--mce` requiere `--run-label`; usa por defecto
+`datos/processed/recortes_tibu/mce/weights.json` y `.../mce/drivers/`. Los
+detalles de la capa están en `mce_weights.py`, `mce_suitability.py` y
+`mce/weights.json`. Las carpetas parciales de intentos previos se conservan con
+sufijos `_incomplete_block`, `_pe015_aborted`, etc.; no se reutilizan.
+
+### Otros ensayos (calibración MapBiomas y legado)
+
+Al 11 de diciembre de 2026, el informe reúne los ensayos anteriores al diseño
+principal. El candidato usa error proporcional `0.10`, 10 iteraciones y filtro
+`1`; los parámetros actuales usan error `0.15`, 10 iteraciones y filtro `1`.
+
+| Configuración/etiqueta | Período modelado → observado | Uso | Exactitud modelo | Persistencia | Diferencia (pp) | FoM de cambio | Píxeles válidos |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| Parámetros actuales (`0.15`) | 2003–2008 → 2013 | Calibración | 86.98 % | 89.56 % | −2.58 | 0.84 % | 2,956,274 |
+| `candidato_pe010` (`0.10`) | 2003–2008 → 2013 | Calibración | 88.52 % | 89.56 % | −1.04 | 0.27 % | 2,956,274 |
+| Parámetros actuales (`0.15`) | 2008–2013 → 2018 | Calibración | 83.88 % | 87.49 % | −3.61 | 6.14 % | 2,956,275 |
+| `candidato_pe010_2` (`0.10`) | 2008–2013 → 2018 | Calibración | 84.53 % | 87.49 % | −2.96 | 4.69 % | 2,956,275 |
+| Parámetros actuales (`0.15`) | 2013–2018 → 2023 | Legado (2023) | 79.96 % | 84.17 % | −4.21 | 6.27 % | 2,956,275 |
+
+> **Aviso (2026-12-11):** la fila 2013–2018 → 2023 usa el 2018 derivado del
+> producto de cambio, que no es comparable con la serie anual. Se conserva como
+> legado/sensibilidad; el diseño principal vigente es 2014–2019 → 2024. Ver
+> “Serie anual IDEAM y limitación del 2018”.
+
+Las dos etiquetas `candidato_pe010` y `candidato_pe010_2` usan los mismos
+parámetros; están separadas porque cada trabajo se guarda en una carpeta propia.
+La carpeta del período 2008–2013 bajo `candidato_pe010` no tiene informes
+completos y no forma parte de la tabla. El informe visual y el CSV se reconstruyen
+solo con los pares de informes de proyección/persistencia que están completos.
+
+En ambos hindcasts la exactitud general del modelo quedó por debajo de
+persistencia. Frente a `0.15`, el error proporcional `0.10` mejoró la exactitud
+general en 1.55 puntos para 2013 y 0.65 puntos para 2018, pero redujo la FoM en
+0.57 y 1.45 puntos, respectivamente. Es un intercambio entre ajuste global y
+acuerdo de cambios; no demuestra que `0.10` sea mejor ni óptimo.
+
+Las métricas se comparan contra productos MapBiomas, no contra verdad de
+terreno. La fila 2013–2018 → 2023 queda como legado/sensibilidad por el 2018
+derivado; el holdout principal vigente es **2024** (diseño 2014–2019 → 2024).
+No uses 2024 para seleccionar parámetros. Compara configuraciones con los mismos
+hindcasts antes de decidir.
+
+Más detalle de la evaluación del candidato:
+
+| Referencia | F1 bosque | F1 no bosque | Aciertos de cambio | Falsas alarmas | Cambios omitidos |
+|---:|---:|---:|---:|---:|---:|
+| 2013 | 91.05 % | 84.03 % | 908 | 31,572 | 307,674 |
+| 2018 | 86.45 % | 81.97 % | 22,518 | 110,052 | 347,409 |
+
+El bajo número de cambios acertados frente a falsas alarmas y cambios omitidos
+explica la FoM reducida, especialmente para 2013. La exactitud global, por sí
+sola, puede ocultar esta dificultad porque muchos píxeles permanecen estables.
+Interpreta conjuntamente exactitud, persistencia, matriz de confusión, F1 por
+clase y FoM; no elijas el modelo solo por el valor más alto de una métrica.
+
+El informe resume tanto ensayos etiquetados como los informes de validación
+anteriores:
+
+```powershell
+.\.venv\Scripts\python.exe summarize_calibration.py `
+  --results-dir "datos\processed\recortes_tibu"
+```
+
+Abre `datos\processed\recortes_tibu\calibration_report\index.html`. Incluye
+gráficos SVG de exactitud general frente a persistencia y FoM, además de una
+tabla CSV con resultados y parámetros. Los informes marcan 2023 como holdout:
+úsalo para la comprobación final, no para seleccionar la configuración. La
+herramienta organiza las comparaciones, pero no selecciona parámetros
+automáticamente.
+
+Para abrir el informe desde PowerShell:
+
+```powershell
+Start-Process "datos\processed\recortes_tibu\calibration_report\index.html"
+```
 
 ## Resultados y archivos locales
 
@@ -320,12 +670,14 @@ independiente.
 
 ## Para pasar de la prueba al artículo de Tibú
 
-El diseño del estudio plantea calibrar 2013–2018 y validar contra 2023 sobre
-Tibú. La salida de CA_MARKOV del intervalo 2013–2018 es la proyección a
-contrastar con el mapa observado 2023. La corrida 2018–2023 proyecta un período
-posterior y no es una validación contra 2023. Revisa las matrices, las áreas y
-las métricas de acuerdo antes de tratar las proyecciones como resultados del
-artículo.
+Usa los hindcasts MapBiomas 2003–2008→2013 y 2008–2013→2018 para comparar
+parámetros (solo MapBiomas; fuera de la ventana común). Para la comparación
+IDEAM–MapBiomas, usa el diseño anual **2014–2019 → 2024**: calibra con
+2014–2019 y evalúa una sola vez 2024 como holdout. No ajustes parámetros con
+2024. La corrida 2013–2018→2023 queda como legado/sensibilidad por el 2018
+derivado no comparable; no la presentes como holdout principal. Revisa las
+matrices, las áreas, la máscara de píxeles válidos y las métricas por clase
+antes de presentar resultados del artículo.
 
 ## Solución de problemas
 
@@ -355,6 +707,21 @@ cuenta de Windows y con el mismo nivel de permisos. Si persiste, usa **Repair**
 en el instalador de TerrSet o consulta el soporte de Clark Labs. Evita editar
 el Registro o ejecutar `regsvr32` con archivos al azar.
 
+La revalidación puede necesitar la API COM para importar el mapa observado con
+`GEOTIFF`, pero no ejecuta de nuevo MARKOV ni CA_MARKOV. Si COM no está
+disponible, abre TerrSet e inténtalo otra vez. Si el archivo proyectado `.rst`
+no tiene su descriptor `.rdc`, la salida de CA_MARKOV está incompleta: corrige
+o repite el modelado con una etiqueta nueva; no crees el `.rdc` manualmente.
+
+### Error de CRS en una comparación
+
+No compares directamente el GeoTIFF original EPSG:3116 con una salida IDRISI
+`.rst` que declare un CRS local diferente. En la validación automática, el mapa
+inicial, la predicción y el mapa observado deben ser las versiones IDRISI
+importadas en la misma cuadrícula. Para rehacer únicamente los informes de un
+modelo completo usa `--revalidate-existing`; no relajes la comprobación de CRS
+ni declares un CRS a mano para ocultar el desacuerdo.
+
 ### MARKOV o CA_MARKOV no produce una salida
 
 Revisa el mensaje de TerrSet y `Idrisi32.log` en la carpeta del análisis.
@@ -374,6 +741,9 @@ TerrSet contiene documentación útil:
   2023 descargados desde el [catálogo BART IDEAM](https://bart.ideam.gov.co/cneideam/Capasgeo/).
 - MapBiomas Colombia, Colección 3.0 (2003, 2008, 2013, 2018 y 2023), descargado desde la
   [carpeta pública de MapBiomas](https://drive.google.com/drive/folders/1J6FcSFzAAJLAIbFXWDA-Rq1GXCXM_M0F).
+- Copernicus DEM GLO-30 (tiles N08/W073, N08/W074, N09/W073, N09/W074),
+  [AWS Open Data](https://registry.opendata.aws/copernicus-dem/), © DLR e.V.
+  2010-2014 / © Airbus DS GmbH 2018, ESA.
 - Para productos y períodos oficiales disponibles, consulta el
   [Geoportal Ambiental Institucional del IDEAM](https://www.ideam.gov.co/geoportal-ambiental-institucional)
   y la [página de descargas de MapBiomas Colombia](https://colombia.mapbiomas.org/descargas/mapas-de-las-colecciones/).

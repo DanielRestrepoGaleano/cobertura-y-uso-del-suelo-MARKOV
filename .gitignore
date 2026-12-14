@@ -6,4 +6,6 @@
 /datos/processed/
 /datos/replacement_staging/
 /docs
-AGENTS.md
+/PLAN_DE_ACCION.md
+__pycache__/
+*.pyc

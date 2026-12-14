@@ -2,6 +2,8 @@
 
 import argparse
 import csv
+import json
+import math
 import os
 import re
 from contextlib import ExitStack
@@ -14,6 +16,7 @@ PROCESSED_DIR = DATA_DIR / "processed" / "recortes_tibu"
 INPUT_DIR = DATA_DIR / "input"
 MAPBIOMAS_DIR = INPUT_DIR / "mapbiomas"
 MAPBIOMAS_HISTORICAL_DIR = INPUT_DIR / "mapbiomas_historical"
+MAPBIOMAS_ANNUAL_DIR = INPUT_DIR / "mapbiomas_2014_2024"
 IDEAM_DIR = INPUT_DIR / "ideam"
 
 IDEAM_FILENAMES = {
@@ -36,6 +39,28 @@ class AnalysisJob:
     periods_between_maps: int
     work_dir: Path
     validation_year: int | None = None
+
+
+@dataclass(frozen=True)
+class ModelParameters:
+    proportional_error: float = PROPORTIONAL_ERROR
+    ca_iterations: int = CA_ITERATIONS
+    ca_filter_type: int = CA_FILTER_TYPE
+
+
+def job_work_dir(job_name, experiment_label=None):
+    if experiment_label is None:
+        return PROCESSED_DIR / job_name
+    return PROCESSED_DIR / "calibration_runs" / experiment_label / job_name
+
+
+def validate_run_label(value):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value):
+        raise argparse.ArgumentTypeError(
+            "La etiqueta de ejecución solo puede incluir letras, números, "
+            "guiones y guiones bajos (máximo 64 caracteres)."
+        )
+    return value
 
 
 def run_module(idrisi, module_name, parameters):
@@ -230,11 +255,24 @@ def write_raster(output_path, template, values, nodata):
         output.write(values, 1)
 
 
-def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
+def discover_mapbiomas_jobs(
+    class_mapping_path=None,
+    period_filter="all",
+    experiment_label=None,
+):
     import rasterio
 
+    period_years = None
+    if period_filter != "all":
+        start_text, end_text = period_filter.split("_")
+        period_years = (int(start_text), int(end_text))
+
+    input_dirs = [MAPBIOMAS_DIR, MAPBIOMAS_HISTORICAL_DIR]
+    if period_years is not None:
+        input_dirs.append(MAPBIOMAS_ANNUAL_DIR)
+
     source_paths = {}
-    for input_dir in (MAPBIOMAS_DIR, MAPBIOMAS_HISTORICAL_DIR):
+    for input_dir in input_dirs:
         if not input_dir.is_dir():
             continue
         for path in input_dir.glob("mapbiomas_tibu_*.tif"):
@@ -248,6 +286,28 @@ def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
                     f"{source_paths[year]} y {path}."
                 )
             source_paths[year] = path
+
+    if period_years is not None:
+        missing_years = [
+            year for year in period_years if year not in source_paths
+        ]
+        if missing_years:
+            raise FileNotFoundError(
+                "Faltan años MapBiomas para el intervalo "
+                f"{period_filter}: "
+                + ", ".join(str(year) for year in missing_years)
+                + "."
+            )
+        start_year, end_year = period_years
+        validation_year = end_year + (end_year - start_year)
+        needed_years = set(period_years)
+        if validation_year in source_paths:
+            needed_years.add(validation_year)
+        source_paths = {
+            year: path
+            for year, path in source_paths.items()
+            if year in needed_years
+        }
 
     if not source_paths:
         return []
@@ -302,11 +362,28 @@ def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
                     "nombre de salida válido."
                 )
 
+        if period_years is None:
+            selected_intervals = list(zip(years, years[1:]))
+        else:
+            selected_intervals = [period_years]
+        if experiment_label is not None:
+            for start_year, end_year in selected_intervals:
+                interval = f"{start_year}_{end_year}"
+                job_name = (
+                    f"mapbiomas_{interval}"
+                    if output_tag is None
+                    else f"mapbiomas_{output_tag}_{interval}"
+                )
+                work_dir = job_work_dir(job_name, experiment_label)
+                if work_dir.exists():
+                    raise FileExistsError(
+                        f"La carpeta de este ensayo ya existe: {work_dir}. "
+                        "Usa otra etiqueta para no sobrescribir resultados."
+                    )
+
         jobs = []
-        for start_year, end_year in zip(years, years[1:]):
+        for start_year, end_year in selected_intervals:
             interval = f"{start_year}_{end_year}"
-            if period_filter != "all" and interval != period_filter:
-                continue
             periods_between_maps = end_year - start_year
             validation_year = end_year + periods_between_maps
             if validation_year not in datasets:
@@ -315,8 +392,8 @@ def discover_mapbiomas_jobs(class_mapping_path=None, period_filter="all"):
                 job_name = f"mapbiomas_{interval}"
             else:
                 job_name = f"mapbiomas_{output_tag}_{interval}"
-            work_dir = PROCESSED_DIR / job_name
-            work_dir.mkdir(parents=True, exist_ok=True)
+            work_dir = job_work_dir(job_name, experiment_label)
+            work_dir.mkdir(parents=True, exist_ok=experiment_label is None)
             map_t1 = f"mapbiomas_{start_year}.tif"
             map_t2 = f"mapbiomas_{end_year}.tif"
             years_to_write = {start_year, end_year}
@@ -428,16 +505,34 @@ def prepare_ideam_job_inputs(idrisi, job):
             ),
         )
     elif job.name == "ideam_2018_2023":
+        # El intervalo 2018-2023 debe partir del estado de 2018 (change_end),
+        # no del de 2017 (change_start): con change_start el intervalo real
+        # sería 2017-2023 (seis años) aunque el trabajo se rotule como cinco.
         raster_specs = (
             (
                 job.map_t1,
                 IDEAM_FILENAMES["change_2017_2018"],
-                "change_start",
+                "change_end",
             ),
             (job.map_t2, IDEAM_FILENAMES[2023], "annual"),
         )
     else:
-        raise ValueError(f"Trabajo IDEAM no reconocido: {job.name}")
+        match = re.fullmatch(r"ideam_(\d{4})_(\d{4})", job.name)
+        if match is None:
+            raise ValueError(f"Trabajo IDEAM no reconocido: {job.name}")
+        start_year, end_year = map(int, match.groups())
+        raster_specs = [
+            (job.map_t1, f"ideam_tibu_{start_year}.tif", "annual"),
+            (job.map_t2, f"ideam_tibu_{end_year}.tif", "annual"),
+        ]
+        if job.validation_year is not None:
+            raster_specs.append(
+                (
+                    f"ideam_{job.validation_year}.rst",
+                    f"ideam_tibu_{job.validation_year}.tif",
+                    "annual",
+                )
+            )
 
     for output_name, source_name, reclass_type in raster_specs:
         prepare_ideam_raster(
@@ -449,14 +544,64 @@ def prepare_ideam_job_inputs(idrisi, job):
         )
 
 
-def discover_ideam_jobs():
+def discover_ideam_jobs(experiment_label=None, period_filter="all"):
     import numpy as np
     import rasterio
 
-    source_paths = {
-        year: IDEAM_DIR / filename
-        for year, filename in IDEAM_FILENAMES.items()
+    legacy_intervals = ((2013, 2018), (2018, 2023))
+    legacy_period = period_filter == "all" or period_filter in {
+        f"{start_year}_{end_year}"
+        for start_year, end_year in legacy_intervals
     }
+
+    if legacy_period:
+        source_paths = {
+            year: IDEAM_DIR / filename
+            for year, filename in IDEAM_FILENAMES.items()
+        }
+        intervals = (
+            legacy_intervals
+            if period_filter == "all"
+            else tuple(
+                interval
+                for interval in legacy_intervals
+                if f"{interval[0]}_{interval[1]}" == period_filter
+            )
+        )
+        known_values = {
+            2013: {0, 1, 2, 3, 255},
+            "change_2017_2018": {0, 1, 2, 3, 4, 5, 255},
+            2023: {0, 1, 2, 3, 255},
+        }
+        reference_key = 2013
+    else:
+        start_year, end_year = (
+            int(value) for value in period_filter.split("_")
+        )
+        validation_year = end_year + (end_year - start_year)
+        source_paths = {}
+        for year in (start_year, end_year, validation_year):
+            path = IDEAM_DIR / f"ideam_tibu_{year}.tif"
+            if path.is_file():
+                source_paths[year] = path
+        missing_paths = [
+            IDEAM_DIR / f"ideam_tibu_{year}.tif"
+            for year in (start_year, end_year)
+            if year not in source_paths
+        ]
+        if missing_paths:
+            raise FileNotFoundError(
+                "Faltan recortes IDEAM anuales en "
+                f"{IDEAM_DIR}: "
+                + ", ".join(path.name for path in missing_paths)
+                + "."
+            )
+        intervals = ((start_year, end_year),)
+        known_values = {
+            year: {0, 1, 2, 3, 255} for year in source_paths
+        }
+        reference_key = start_year
+
     present_paths = [path for path in source_paths.values() if path.is_file()]
     if not present_paths:
         return []
@@ -472,7 +617,7 @@ def discover_ideam_jobs():
             key: stack.enter_context(rasterio.open(path))
             for key, path in source_paths.items()
         }
-        reference = datasets[2013]
+        reference = datasets[reference_key]
         for key, dataset in datasets.items():
             if dataset.nodata != 0:
                 raise ValueError(
@@ -490,11 +635,6 @@ def discover_ideam_jobs():
                     "los demás años."
                 )
 
-        known_values = {
-            2013: {0, 1, 2, 3, 255},
-            "change_2017_2018": {0, 1, 2, 3, 4, 5, 255},
-            2023: {0, 1, 2, 3, 255},
-        }
         for key, dataset in datasets.items():
             values = set(np.unique(dataset.read(1)).tolist())
             unknown_values = values - known_values[key]
@@ -505,11 +645,26 @@ def discover_ideam_jobs():
                     + ", ".join(str(value) for value in sorted(unknown_values))
                 )
 
+    if experiment_label is not None:
+        for start_year, end_year in intervals:
+            job_name = f"ideam_{start_year}_{end_year}"
+            work_dir = job_work_dir(job_name, experiment_label)
+            if work_dir.exists():
+                raise FileExistsError(
+                    f"La carpeta de este ensayo ya existe: {work_dir}. "
+                    "Usa otra etiqueta para no sobrescribir resultados."
+                )
+
     jobs = []
-    for start_year, end_year in ((2013, 2018), (2018, 2023)):
+    for start_year, end_year in intervals:
         job_name = f"ideam_{start_year}_{end_year}"
-        work_dir = PROCESSED_DIR / job_name
-        work_dir.mkdir(parents=True, exist_ok=True)
+        validation_year = None
+        if not legacy_period:
+            candidate = end_year + (end_year - start_year)
+            if candidate in source_paths:
+                validation_year = candidate
+        work_dir = job_work_dir(job_name, experiment_label)
+        work_dir.mkdir(parents=True, exist_ok=experiment_label is None)
         jobs.append(
             AnalysisJob(
                 name=job_name,
@@ -517,6 +672,7 @@ def discover_ideam_jobs():
                 map_t2=f"ideam_{end_year}.rst",
                 periods_between_maps=end_year - start_year,
                 work_dir=work_dir,
+                validation_year=validation_year,
             )
         )
     return jobs
@@ -663,28 +819,79 @@ def normalize_idrisi_reference(job):
         rdc_path.write_text("\n".join(lines) + "\n", encoding="latin-1")
 
 
-def discover_jobs(source_filter, period_filter="all", mapbiomas_class_map=None):
+def align_suitability_reference(job, suitability_group):
+    """Alinea el .rdc de las imágenes de idoneidad con el mapa t2.
+
+    CA_MARKOV compara el sistema/unidades de los mapas temporales con las
+    imágenes de idoneidad. Las imágenes importadas por GEOTIFF pueden quedar
+    con ``plane`` aunque el mapa IDEAM tenga el sistema en blanco; esta función
+    copia la definición de referencia del t2 a cada imagen del grupo.
+    """
+    group_path = job.work_dir / suitability_group
+    lines = group_path.read_text(encoding="ascii").splitlines()
+    count = int(lines[0].strip())
+    names = [line.strip() for line in lines[1 : 1 + count]]
+    if len(names) != count:
+        raise ValueError(f"El grupo de idoneidad {group_path} está incompleto.")
+
+    t2_rdc = (job.work_dir / job.map_t2).with_suffix(".rdc")
+    t2_lines = t2_rdc.read_text(encoding="latin-1").splitlines()
+
+    def reference_line(lines_to_search, key):
+        return next(
+            (
+                line
+                for line in lines_to_search
+                if line.lower().startswith(key)
+            ),
+            None,
+        )
+
+    reference_lines = {
+        "ref. system": reference_line(t2_lines, "ref. system"),
+        "ref. units": reference_line(t2_lines, "ref. units"),
+    }
+    for name in names:
+        rdc_path = (job.work_dir / name).with_suffix(".rdc")
+        rdc_lines = rdc_path.read_text(encoding="latin-1").splitlines()
+        for key, reference_value in reference_lines.items():
+            if reference_value is None:
+                continue
+            for index, line in enumerate(rdc_lines):
+                if line.lower().startswith(key):
+                    rdc_lines[index] = reference_value
+                    break
+        rdc_path.write_text("\n".join(rdc_lines) + "\n", encoding="latin-1")
+
+
+def discover_jobs(
+    source_filter,
+    period_filter="all",
+    mapbiomas_class_map=None,
+    experiment_label=None,
+):
     jobs = []
     if source_filter in ("all", "mapbiomas"):
         jobs.extend(
             discover_mapbiomas_jobs(
                 class_mapping_path=mapbiomas_class_map,
                 period_filter=period_filter,
+                experiment_label=experiment_label,
             )
         )
 
     if source_filter in ("all", "ideam"):
-        ideam_jobs = discover_ideam_jobs()
-        if period_filter != "all":
-            ideam_jobs = [
-                job for job in ideam_jobs if job.name.endswith(period_filter)
-            ]
+        ideam_jobs = discover_ideam_jobs(
+            experiment_label=experiment_label,
+            period_filter=period_filter,
+        )
         jobs.extend(ideam_jobs)
 
     return jobs
 
 
-def run_analysis(idrisi, job):
+def run_analysis(idrisi, job, model_parameters=None, suitability_group=None):
+    model_parameters = model_parameters or ModelParameters()
     working_dir = str(job.work_dir.resolve()) + os.sep
     if not idrisi.SetWorkingDir(working_dir):
         raise RuntimeError(f"TerrSet no aceptó la carpeta de trabajo: {working_dir}")
@@ -725,10 +932,13 @@ def run_analysis(idrisi, job):
     idrisi_map_t2 = map_t2.with_suffix(".rst").name
     validate_map_pair(job)
     normalize_idrisi_reference(job)
+    if suitability_group is not None and suitability_group != f"markov_{job.name}.rgf":
+        align_suitability_reference(job, suitability_group)
 
     markov_prefix = f"markov_{job.name}"
     transition_areas_file = f"{markov_prefix}transition_areas.txt"
-    suitability_group = f"{markov_prefix}.rgf"
+    if suitability_group is None:
+        suitability_group = f"{markov_prefix}.rgf"
     output_map = f"proyeccion_{job.name}.rst"
     markov_parameters = "*".join(
         (
@@ -736,7 +946,7 @@ def run_analysis(idrisi, job):
             idrisi_map_t2,
             markov_prefix,
             str(BACKGROUND_OPTION),
-            str(PROPORTIONAL_ERROR),
+            str(model_parameters.proportional_error),
             str(job.periods_between_maps),
             str(job.periods_between_maps),
         )
@@ -752,7 +962,7 @@ def run_analysis(idrisi, job):
         )
     if not suitability_group_path.is_file():
         raise FileNotFoundError(
-            f"MARKOV terminó, pero no se encontró {suitability_group_path}."
+            f"No se encontró el grupo de idoneidad {suitability_group_path}."
         )
 
     ca_markov_parameters = "*".join(
@@ -761,8 +971,8 @@ def run_analysis(idrisi, job):
             transition_areas_file,
             suitability_group,
             output_map,
-            str(CA_ITERATIONS),
-            str(CA_FILTER_TYPE),
+            str(model_parameters.ca_iterations),
+            str(model_parameters.ca_filter_type),
         )
     )
     output_path = job.work_dir / output_map
@@ -805,6 +1015,208 @@ def prepare_mapbiomas_validation_raster(idrisi, job, year):
     return output_path
 
 
+def write_experiment_manifest(job, model_parameters, class_mapping_path, run_label):
+    manifest = {
+        "run_label": run_label or "default",
+        "job": job.name,
+        "interval": [
+            int(year) for year in job.name.rsplit("_", 2)[-2:]
+        ],
+        "validation_year": job.validation_year,
+        "parameters": {
+            "proportional_error": model_parameters.proportional_error,
+            "ca_iterations": model_parameters.ca_iterations,
+            "ca_filter_type": model_parameters.ca_filter_type,
+        },
+        "mapbiomas_class_map": (
+            str(Path(class_mapping_path).resolve())
+            if class_mapping_path is not None
+            else None
+        ),
+        "inputs": [
+            str((job.work_dir / map_name).resolve())
+            for map_name in (job.map_t1, job.map_t2)
+        ],
+    }
+    manifest_path = job.work_dir / "experiment.json"
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _add_experiment_metadata(report_dir, manifest):
+    summary_path = report_dir / "summary.json"
+    with summary_path.open(encoding="utf-8") as source:
+        report = json.load(source)
+    report["experiment"] = manifest
+    summary_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def validate_mapbiomas_job(job, manifest):
+    if job.validation_year is None:
+        return
+    from validate_landcover import validate_maps
+
+    reference_path = job.work_dir / f"mapbiomas_{job.validation_year}.rst"
+    prediction_path = job.work_dir / f"proyeccion_{job.name}.rst"
+    baseline_path = (job.work_dir / job.map_t2).with_suffix(".rst")
+    reports_dir = job.work_dir / "validation"
+    class_labels = {1: "Bosque", 2: "No bosque"}
+
+    projection_report_dir = reports_dir / "projection_vs_observed"
+    validate_maps(
+        prediction_path,
+        reference_path,
+        projection_report_dir,
+        baseline_path=baseline_path,
+        excluded_values=(0,),
+        class_labels=class_labels,
+        write_error_map=True,
+    )
+    _add_experiment_metadata(projection_report_dir, manifest)
+
+    persistence_report_dir = reports_dir / "persistence_vs_observed"
+    validate_maps(
+        baseline_path,
+        reference_path,
+        persistence_report_dir,
+        excluded_values=(0,),
+        class_labels=class_labels,
+    )
+    _add_experiment_metadata(persistence_report_dir, manifest)
+
+
+def validate_ideam_job(job, manifest):
+    if job.validation_year is None:
+        return
+    from validate_landcover import validate_maps
+
+    reference_path = job.work_dir / f"ideam_{job.validation_year}.rst"
+    prediction_path = job.work_dir / f"proyeccion_{job.name}.rst"
+    baseline_path = (job.work_dir / job.map_t2).with_suffix(".rst")
+    reports_dir = job.work_dir / "validation"
+    class_labels = {1: "Bosque", 2: "No bosque"}
+
+    projection_report_dir = reports_dir / "projection_vs_observed"
+    validate_maps(
+        prediction_path,
+        reference_path,
+        projection_report_dir,
+        baseline_path=baseline_path,
+        excluded_values=(0,),
+        class_labels=class_labels,
+        write_error_map=True,
+    )
+    _add_experiment_metadata(projection_report_dir, manifest)
+
+    persistence_report_dir = reports_dir / "persistence_vs_observed"
+    validate_maps(
+        baseline_path,
+        reference_path,
+        persistence_report_dir,
+        excluded_values=(0,),
+        class_labels=class_labels,
+    )
+    _add_experiment_metadata(persistence_report_dir, manifest)
+
+
+def revalidate_existing_mapbiomas_runs(run_label, period_filter="all"):
+    run_dir = PROCESSED_DIR / "calibration_runs" / validate_run_label(run_label)
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"No existe la ejecución etiquetada {run_dir}.")
+
+    manifests = sorted(run_dir.glob("*/experiment.json"))
+    validated = 0
+    idrisi = None
+    for manifest_path in manifests:
+        with manifest_path.open(encoding="utf-8") as source:
+            manifest = json.load(source)
+        interval = manifest.get("interval")
+        if (
+            period_filter != "all"
+            and interval is not None
+            and "_".join(str(year) for year in interval) != period_filter
+        ):
+            continue
+        if manifest.get("validation_year") is None:
+            continue
+        inputs = manifest.get("inputs")
+        if not isinstance(inputs, list) or len(inputs) != 2:
+            raise ValueError(
+                f"El manifiesto no contiene los dos mapas de entrada: "
+                f"{manifest_path}"
+            )
+        if not isinstance(interval, list) or len(interval) != 2:
+            raise ValueError(
+                f"El manifiesto no contiene un intervalo válido: {manifest_path}"
+            )
+
+        job = AnalysisJob(
+            name=manifest["job"],
+            map_t1=Path(inputs[0]).name,
+            map_t2=Path(inputs[1]).name,
+            periods_between_maps=int(interval[1]) - int(interval[0]),
+            work_dir=manifest_path.parent,
+            validation_year=int(manifest["validation_year"]),
+        )
+        print(f"Revalidando {job.name} en {job.work_dir}...")
+        validate_idrisi_output(
+            job.work_dir / f"proyeccion_{job.name}.rst",
+            "CA_MARKOV",
+        )
+        validate_idrisi_output(
+            (job.work_dir / job.map_t2).with_suffix(".rst"),
+            "GEOTIFF",
+        )
+        observed_geotiff = (
+            job.work_dir / f"mapbiomas_{job.validation_year}.tif"
+        )
+        observed_idrisi = observed_geotiff.with_suffix(".rst")
+        if not observed_geotiff.is_file():
+            raise FileNotFoundError(
+                f"No se encontró el mapa observado {observed_geotiff}."
+            )
+        if idrisi_raster_needs_import(observed_geotiff, observed_idrisi):
+            if idrisi is None:
+                try:
+                    import win32com.client
+                    import pywintypes
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "Se requiere pywin32 y TerrSet para importar el mapa "
+                        "observado pendiente."
+                    ) from exc
+                try:
+                    idrisi = win32com.client.Dispatch(
+                        "IDRISI32.IdrisiAPIServer"
+                    )
+                except pywintypes.com_error as exc:
+                    raise RuntimeError(
+                        "No se pudo iniciar la API COM de TerrSet para importar "
+                        f"{observed_geotiff}. Abre TerrSet y vuelve a intentar."
+                    ) from exc
+            prepare_mapbiomas_validation_raster(
+                idrisi,
+                job,
+                job.validation_year,
+            )
+        else:
+            validate_idrisi_output(observed_idrisi, "GEOTIFF")
+        validate_mapbiomas_job(job, manifest)
+        validated += 1
+
+    if validated == 0:
+        raise FileNotFoundError(
+            f"No hay manifiestos MapBiomas pendientes de validación para "
+            f"{run_label} y período {period_filter}."
+        )
+
+
 def parse_period_argument(value):
     if value == "all":
         return value
@@ -818,6 +1230,30 @@ def parse_period_argument(value):
             "El año final del período debe ser posterior al año inicial."
         )
     return value
+
+
+def parse_proportional_error(value):
+    try:
+        result = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "El error proporcional debe ser numérico."
+        ) from exc
+    if not math.isfinite(result) or not 0 <= result <= 1:
+        raise argparse.ArgumentTypeError(
+            "El error proporcional debe estar entre 0 y 1."
+        )
+    return result
+
+
+def positive_integer(value):
+    try:
+        result = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Debe ser un entero positivo.") from exc
+    if result < 1:
+        raise argparse.ArgumentTypeError("Debe ser un entero positivo.")
+    return result
 
 
 def parse_args():
@@ -849,13 +1285,104 @@ def parse_args():
             "reclasificar clases originales MapBiomas."
         ),
     )
+    parser.add_argument(
+        "--proportional-error",
+        type=parse_proportional_error,
+        default=PROPORTIONAL_ERROR,
+        help=(
+            "Error proporcional para MARKOV (valor entre 0 y 1; "
+            f"por defecto {PROPORTIONAL_ERROR})."
+        ),
+    )
+    parser.add_argument(
+        "--ca-iterations",
+        type=positive_integer,
+        default=CA_ITERATIONS,
+        help=f"Número de iteraciones CA_MARKOV (por defecto {CA_ITERATIONS}).",
+    )
+    parser.add_argument(
+        "--ca-filter-type",
+        type=positive_integer,
+        default=CA_FILTER_TYPE,
+        help=(
+            "Tipo de filtro CA_MARKOV admitido por la instalación de TerrSet "
+            f"(por defecto {CA_FILTER_TYPE})."
+        ),
+    )
+    parser.add_argument(
+        "--run-label",
+        type=validate_run_label,
+        help=(
+            "Etiqueta nueva para guardar este ensayo bajo "
+            "datos\\processed\\recortes_tibu\\calibration_runs; no reutilices "
+            "etiquetas existentes."
+        ),
+    )
+    parser.add_argument(
+        "--mce",
+        action="store_true",
+        help=(
+            "Usa una superficie de idoneidad logística (pesos MCE) en lugar "
+            "del grupo plano class_1/class_2 de MARKOV. Requiere --run-label."
+        ),
+    )
+    parser.add_argument(
+        "--mce-weights",
+        type=Path,
+        help=(
+            "Ruta a weights.json de mce_weights.py; por defecto "
+            "datos/processed/recortes_tibu/mce/weights.json."
+        ),
+    )
+    parser.add_argument(
+        "--mce-drivers",
+        type=Path,
+        help=(
+            "Carpeta de drivers MCE; por defecto "
+            "datos/processed/recortes_tibu/mce/drivers."
+        ),
+    )
+    parser.add_argument(
+        "--revalidate-existing",
+        action="store_true",
+        help=(
+            "Recalcula los informes de validación de una etiqueta existente "
+            "sin volver a ejecutar TerrSet; requiere --run-label."
+        ),
+    )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.revalidate_existing:
+        if args.run_label is None:
+            raise SystemExit(
+                "--revalidate-existing requiere la etiqueta existente "
+                "mediante --run-label."
+            )
+        revalidate_existing_mapbiomas_runs(args.run_label, args.period)
+        return
     if args.mapbiomas_class_map and args.source == "ideam":
         raise SystemExit("--mapbiomas-class-map requiere --source mapbiomas o all.")
+    model_parameters = ModelParameters(
+        proportional_error=args.proportional_error,
+        ca_iterations=args.ca_iterations,
+        ca_filter_type=args.ca_filter_type,
+    )
+    if (
+        model_parameters != ModelParameters()
+        and args.run_label is None
+    ):
+        raise SystemExit(
+            "Al cambiar parámetros, proporciona --run-label para guardar los "
+            "resultados en una carpeta nueva y no sobrescribir la línea base."
+        )
+    if args.mce and args.run_label is None:
+        raise SystemExit(
+            "--mce requiere --run-label para guardar la corrida con idoneidad "
+            "en una carpeta nueva."
+        )
     try:
         import win32com.client
         import rasterio
@@ -869,6 +1396,7 @@ def main():
         args.source,
         period_filter=args.period,
         mapbiomas_class_map=args.mapbiomas_class_map,
+        experiment_label=args.run_label,
     )
     if not jobs:
         if args.period != "all":
@@ -887,15 +1415,47 @@ def main():
     for job in jobs:
         print(f"- {job.name}: {job.work_dir}")
     print(
-        "Se procesarán los recortes completos de Tibú. IDEAM 2018 se derivará "
-        "del mapa de cambio 2017-2018 mediante RECLASS."
+        "Parámetros: "
+        f"error proporcional={model_parameters.proportional_error}, "
+        f"iteraciones CA_MARKOV={model_parameters.ca_iterations}, "
+        f"filtro CA_MARKOV={model_parameters.ca_filter_type}"
+    )
+    print(
+        "Se procesarán los recortes completos de Tibú. En los intervalos IDEAM "
+        "legado, 2018 se deriva del mapa de cambio 2017-2018 mediante RECLASS."
     )
 
     idrisi = win32com.client.Dispatch("IDRISI32.IdrisiAPIServer")
     for job in jobs:
+        manifest = write_experiment_manifest(
+            job,
+            model_parameters,
+            args.mapbiomas_class_map,
+            args.run_label,
+        )
         if job.name.startswith("ideam_"):
             prepare_ideam_job_inputs(idrisi, job)
-        run_analysis(idrisi, job)
+        suitability_group = None
+        if args.mce:
+            from mce_suitability import build_suitability_group
+
+            options = {}
+            if args.mce_weights is not None:
+                options["weights_path"] = args.mce_weights
+            if args.mce_drivers is not None:
+                options["driver_dir"] = args.mce_drivers
+            suitability_group = build_suitability_group(
+                idrisi,
+                job,
+                **options,
+            )
+            print(f"Idoneidad logística preparada: {suitability_group}")
+        run_analysis(
+            idrisi,
+            job,
+            model_parameters,
+            suitability_group=suitability_group,
+        )
         if (
             args.mapbiomas_class_map
             and job.name.startswith("mapbiomas_")
@@ -906,6 +1466,12 @@ def main():
                 job,
                 job.validation_year,
             )
+            validate_mapbiomas_job(job, manifest)
+        if (
+            job.name.startswith("ideam_")
+            and job.validation_year is not None
+        ):
+            validate_ideam_job(job, manifest)
 
 
 if __name__ == "__main__":

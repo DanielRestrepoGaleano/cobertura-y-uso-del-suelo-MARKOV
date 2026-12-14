@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import unittest
 from pathlib import Path
@@ -11,20 +12,30 @@ from rasterio.transform import from_origin
 
 from terrset_ca_markov import (
     AnalysisJob,
+    ModelParameters,
+    align_suitability_reference,
     create_mapbiomas_class_mapping,
     discover_mapbiomas_jobs,
+    discover_ideam_jobs,
     ideam_reclass_rules,
     idrisi_raster_needs_import,
     normalize_idrisi_reference,
+    parse_proportional_error,
+    positive_integer,
     parse_period_argument,
     prepare_mapbiomas_validation_raster,
     prepare_ideam_raster,
+    prepare_ideam_job_inputs,
     read_mapbiomas_class_mapping,
+    revalidate_existing_mapbiomas_runs,
     reclassify_ideam_annual_values,
     reclassify_ideam_change_values,
     reclassify_mapbiomas_values,
+    run_analysis,
     validate_mapbiomas_class_mapping,
     validate_idrisi_output,
+    validate_run_label,
+    write_experiment_manifest,
 )
 
 
@@ -38,6 +49,106 @@ class PeriodArgumentTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(argparse.ArgumentTypeError):
                     parse_period_argument(value)
+
+
+class ExperimentParameterTests(unittest.TestCase):
+    def test_validates_model_parameter_arguments(self):
+        self.assertEqual(parse_proportional_error("0.2"), 0.2)
+        self.assertEqual(positive_integer("25"), 25)
+        self.assertEqual(validate_run_label("pe020_ca25_filter1"), "pe020_ca25_filter1")
+        for value in ("nan", "-0.1", "1.1"):
+            with self.subTest(value=value):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    parse_proportional_error(value)
+        for value in ("0", "-1", "x"):
+            with self.subTest(value=value):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    positive_integer(value)
+        with self.assertRaises(argparse.ArgumentTypeError):
+            validate_run_label("../overwrite")
+
+    def test_markov_and_ca_markov_receive_selected_parameters(self):
+        with TemporaryDirectory() as temporary_directory:
+            work_dir = Path(temporary_directory)
+            job = AnalysisJob(
+                name="mapbiomas_forest_2003_2008",
+                map_t1="mapbiomas_2003.tif",
+                map_t2="mapbiomas_2008.tif",
+                periods_between_maps=5,
+                work_dir=work_dir,
+            )
+            (work_dir / job.map_t1).touch()
+            (work_dir / job.map_t2).touch()
+            calls = []
+
+            class FakeIdrisi:
+                def SetWorkingDir(self, working_dir):
+                    return True
+
+            def fake_run_module(idrisi, module_name, parameters):
+                calls.append((module_name, parameters))
+                if module_name == "MARKOV":
+                    prefix = parameters.split("*")[2]
+                    (work_dir / f"{prefix}transition_areas.txt").touch()
+                    (work_dir / f"{prefix}.rgf").touch()
+                elif module_name == "CA_MARKOV":
+                    output_name = parameters.split("*")[3]
+                    (work_dir / output_name).touch()
+                return 1
+
+            with (
+                patch("terrset_ca_markov.idrisi_raster_needs_import", return_value=False),
+                patch("terrset_ca_markov.validate_map_pair"),
+                patch("terrset_ca_markov.normalize_idrisi_reference"),
+                patch("terrset_ca_markov.validate_idrisi_output"),
+                patch("terrset_ca_markov.run_module", side_effect=fake_run_module),
+            ):
+                run_analysis(
+                    FakeIdrisi(),
+                    job,
+                    ModelParameters(
+                        proportional_error=0.2,
+                        ca_iterations=25,
+                        ca_filter_type=3,
+                    ),
+                )
+
+            self.assertEqual(calls[0][0], "MARKOV")
+            self.assertTrue(calls[0][1].endswith("*0.2*5*5"))
+            self.assertEqual(calls[1][0], "CA_MARKOV")
+            self.assertTrue(calls[1][1].endswith("*25*3"))
+
+    def test_writes_manifest_with_interval_parameters_and_reference_year(self):
+        with TemporaryDirectory() as temporary_directory:
+            job = AnalysisJob(
+                name="mapbiomas_forest_no_forest_2008_2013",
+                map_t1="mapbiomas_2008.tif",
+                map_t2="mapbiomas_2013.tif",
+                periods_between_maps=5,
+                work_dir=Path(temporary_directory),
+                validation_year=2018,
+            )
+            manifest = write_experiment_manifest(
+                job,
+                ModelParameters(0.2, 25, 3),
+                "config/forest_no_forest.csv",
+                "trial_02",
+            )
+
+            self.assertEqual(manifest["interval"], [2008, 2013])
+            self.assertEqual(manifest["validation_year"], 2018)
+            self.assertEqual(manifest["run_label"], "trial_02")
+            self.assertEqual(
+                manifest["parameters"],
+                {
+                    "proportional_error": 0.2,
+                    "ca_iterations": 25,
+                    "ca_filter_type": 3,
+                },
+            )
+            self.assertTrue(
+                (job.work_dir / "experiment.json").is_file()
+            )
 
 
 class IdrisiRasterRefreshTests(unittest.TestCase):
@@ -208,6 +319,73 @@ class MapbiomasClassMappingTests(unittest.TestCase):
                 np.testing.assert_array_equal(ds.read(1), [[1, 2], [2, 0]])
             self.assertEqual(jobs[0].validation_year, 2023)
 
+    def test_discovers_explicit_annual_interval_from_annual_dir(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            legacy_dir = root / "legacy"
+            historical_dir = root / "historical"
+            annual_dir = root / "annual"
+            legacy_dir.mkdir()
+            historical_dir.mkdir()
+            annual_dir.mkdir()
+            processed_dir = root / "processed"
+            mapping_path = root / "forest.csv"
+            mapping_path.write_text(
+                "source_code,target_code\n3,1\n13,2\n",
+                encoding="utf-8",
+            )
+            samples = {
+                2014: np.array([[3, 13], [0, 255]], dtype=np.uint8),
+                2019: np.array([[13, 3], [3, 0]], dtype=np.uint8),
+                2024: np.array([[3, 13], [13, 255]], dtype=np.uint8),
+            }
+            for year, values in samples.items():
+                with rasterio.open(
+                    annual_dir / f"mapbiomas_tibu_{year}.tif",
+                    "w",
+                    driver="GTiff",
+                    height=2,
+                    width=2,
+                    count=1,
+                    dtype="uint8",
+                    crs="EPSG:3116",
+                    transform=from_origin(1_000, 2_000, 30, 30),
+                    nodata=255,
+                ) as dataset:
+                    dataset.write(values, 1)
+
+            with (
+                patch("terrset_ca_markov.MAPBIOMAS_DIR", legacy_dir),
+                patch(
+                    "terrset_ca_markov.MAPBIOMAS_HISTORICAL_DIR",
+                    historical_dir,
+                ),
+                patch("terrset_ca_markov.MAPBIOMAS_ANNUAL_DIR", annual_dir),
+                patch("terrset_ca_markov.PROCESSED_DIR", processed_dir),
+            ):
+                jobs = discover_mapbiomas_jobs(
+                    class_mapping_path=mapping_path,
+                    period_filter="2014_2019",
+                )
+
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0].name, "mapbiomas_forest_2014_2019")
+            self.assertEqual(jobs[0].validation_year, 2024)
+            self.assertTrue(
+                (jobs[0].work_dir / "mapbiomas_2014.tif").is_file()
+            )
+            self.assertTrue(
+                (jobs[0].work_dir / "mapbiomas_2019.tif").is_file()
+            )
+            self.assertTrue(
+                (jobs[0].work_dir / "mapbiomas_2024.tif").is_file()
+            )
+            with rasterio.open(jobs[0].work_dir / "mapbiomas_2014.tif") as dataset:
+                np.testing.assert_array_equal(
+                    dataset.read(1),
+                    [[1, 2], [0, 0]],
+                )
+
     def test_discovers_consecutive_years_in_current_and_historical_folders(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -343,6 +521,97 @@ class MapbiomasClassMappingTests(unittest.TestCase):
                 ],
             )
 
+    def test_revalidates_run_using_aligned_idrisi_baseline_without_terrset(self):
+        local_crs = (
+            'LOCAL_CS["Unknown",UNIT["Meter",1],'
+            'AXIS["Easting",EAST],AXIS["Northing",NORTH]]'
+        )
+        values = np.array([[1, 2], [2, 1]], dtype=np.uint8)
+        transform = from_origin(1_000, 2_000, 30, 30)
+
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            processed_dir = root / "processed"
+            work_dir = (
+                processed_dir
+                / "calibration_runs"
+                / "candidate"
+                / "mapbiomas_forest_no_forest_2003_2008"
+            )
+            work_dir.mkdir(parents=True)
+
+            raster_specs = (
+                ("mapbiomas_2008.tif", "EPSG:3116"),
+                ("mapbiomas_2008.rst", local_crs),
+                ("mapbiomas_2013.tif", "EPSG:3116"),
+                ("mapbiomas_2013.rst", local_crs),
+                (
+                    "proyeccion_mapbiomas_forest_no_forest_2003_2008.rst",
+                    local_crs,
+                ),
+            )
+            for name, crs in raster_specs:
+                with rasterio.open(
+                    work_dir / name,
+                    "w",
+                    driver="GTiff",
+                    height=2,
+                    width=2,
+                    count=1,
+                    dtype="uint8",
+                    crs=crs,
+                    transform=transform,
+                    nodata=0,
+                ) as dataset:
+                    dataset.write(values, 1)
+            for name in (
+                "mapbiomas_2008.rst",
+                "mapbiomas_2013.rst",
+                "proyeccion_mapbiomas_forest_no_forest_2003_2008.rst",
+            ):
+                (work_dir / name).with_suffix(".rdc").write_text(
+                    "file format : IDRISI Raster A.1\n",
+                    encoding="latin-1",
+                )
+
+            manifest = {
+                "job": "mapbiomas_forest_no_forest_2003_2008",
+                "interval": [2003, 2008],
+                "validation_year": 2013,
+                "inputs": [
+                    str(work_dir / "mapbiomas_2003.tif"),
+                    str(work_dir / "mapbiomas_2008.tif"),
+                ],
+            }
+            (work_dir / "experiment.json").write_text(
+                json.dumps(manifest),
+                encoding="utf-8",
+            )
+
+            with patch("terrset_ca_markov.PROCESSED_DIR", processed_dir):
+                revalidate_existing_mapbiomas_runs("candidate", "2003_2008")
+
+            projection_summary = (
+                work_dir
+                / "validation"
+                / "projection_vs_observed"
+                / "summary.json"
+            )
+            persistence_summary = (
+                work_dir
+                / "validation"
+                / "persistence_vs_observed"
+                / "summary.json"
+            )
+            self.assertTrue(projection_summary.is_file())
+            self.assertTrue(persistence_summary.is_file())
+            with projection_summary.open(encoding="utf-8") as source:
+                report = json.load(source)
+            self.assertEqual(
+                Path(report["baseline"]).name,
+                "mapbiomas_2008.rst",
+            )
+
 
 class IdeamReclassificationTests(unittest.TestCase):
     def test_annual_map_keeps_only_forest_and_nonforest(self):
@@ -441,6 +710,85 @@ class IdeamReclassificationTests(unittest.TestCase):
                 ideam_reclass_rules("annual"),
             )
 
+    def test_2018_2023_job_starts_from_2018_end_state(self):
+        job = AnalysisJob(
+            name="ideam_2018_2023",
+            map_t1="ideam_2018.rst",
+            map_t2="ideam_2023.rst",
+            periods_between_maps=5,
+            work_dir=Path("."),
+        )
+
+        with patch("terrset_ca_markov.prepare_ideam_raster") as prepare:
+            prepare_ideam_job_inputs(object(), job)
+
+        specs = [
+            (call.args[3], call.args[4])
+            for call in prepare.call_args_list
+        ]
+        self.assertEqual(
+            specs,
+            [
+                ("ideam_2018.rst", "change_end"),
+                ("ideam_2023.rst", "annual"),
+            ],
+        )
+
+    def test_discovers_explicit_ideam_annual_interval(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            ideam_dir = root / "ideam"
+            ideam_dir.mkdir()
+            processed_dir = root / "processed"
+            samples = {
+                2014: np.array([[1, 2], [0, 1]], dtype=np.uint8),
+                2019: np.array([[2, 1], [1, 0]], dtype=np.uint8),
+                2024: np.array([[1, 1], [2, 0]], dtype=np.uint8),
+            }
+            for year, values in samples.items():
+                with rasterio.open(
+                    ideam_dir / f"ideam_tibu_{year}.tif",
+                    "w",
+                    driver="GTiff",
+                    height=2,
+                    width=2,
+                    count=1,
+                    dtype="uint8",
+                    crs="EPSG:3116",
+                    transform=from_origin(1_000, 2_000, 30, 30),
+                    nodata=0,
+                ) as dataset:
+                    dataset.write(values, 1)
+
+            with (
+                patch("terrset_ca_markov.IDEAM_DIR", ideam_dir),
+                patch("terrset_ca_markov.PROCESSED_DIR", processed_dir),
+            ):
+                jobs = discover_ideam_jobs(period_filter="2014_2019")
+
+            self.assertEqual(len(jobs), 1)
+            job = jobs[0]
+            self.assertEqual(job.name, "ideam_2014_2019")
+            self.assertEqual(job.map_t1, "ideam_2014.rst")
+            self.assertEqual(job.map_t2, "ideam_2019.rst")
+            self.assertEqual(job.validation_year, 2024)
+
+            with patch("terrset_ca_markov.prepare_ideam_raster") as prepare:
+                prepare_ideam_job_inputs(object(), job)
+
+            specs = [
+                (call.args[3], call.args[4])
+                for call in prepare.call_args_list
+            ]
+            self.assertEqual(
+                specs,
+                [
+                    ("ideam_2014.rst", "annual"),
+                    ("ideam_2019.rst", "annual"),
+                    ("ideam_2024.rst", "annual"),
+                ],
+            )
+
     def test_normalizes_matching_custom_references_for_idrisi(self):
         with TemporaryDirectory() as temporary_directory:
             work_dir = Path(temporary_directory)
@@ -488,6 +836,40 @@ class IdrisiOutputValidationTests(unittest.TestCase):
 
             raster_path.with_suffix(".rdc").touch()
             validate_idrisi_output(raster_path, "CA_MARKOV")
+
+
+    def test_aligns_suitability_reference_to_t2(self):
+        with TemporaryDirectory() as temporary_directory:
+            work_dir = Path(temporary_directory)
+            (work_dir / "t2.rdc").write_text(
+                "ref. system : \nref. units : m\n",
+                encoding="latin-1",
+            )
+            for name in ("suit_a", "suit_b"):
+                (work_dir / f"{name}.rdc").write_text(
+                    "ref. system : plane\nref. units : m\n",
+                    encoding="latin-1",
+                )
+            (work_dir / "mce.rgf").write_text(
+                "2\nsuit_a\nsuit_b\n",
+                encoding="ascii",
+            )
+            job = AnalysisJob(
+                name="ideam_2014_2019",
+                map_t1="t1.rst",
+                map_t2="t2.rst",
+                periods_between_maps=5,
+                work_dir=work_dir,
+            )
+
+            align_suitability_reference(job, "mce.rgf")
+
+            for name in ("suit_a", "suit_b"):
+                content = (work_dir / f"{name}.rdc").read_text(
+                    encoding="latin-1"
+                )
+                self.assertIn("ref. system : \n", content)
+                self.assertNotIn("ref. system : plane", content)
 
 
 if __name__ == "__main__":
