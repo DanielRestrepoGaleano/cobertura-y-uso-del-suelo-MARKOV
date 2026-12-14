@@ -1,0 +1,14 @@
+source_code,target_code,description
+3,1,Bosque - Formación boscosa
+9,2,No bosque - Silvicultura
+13,2,No bosque - Otra formación natural no forestal
+21,2,No bosque - Mosaico de agricultura o pasto
+23,2,"No bosque - Playas, dunas y bancos de arena"
+24,2,No bosque - Infraestructura urbana
+25,2,No bosque - Otra área sin vegetación
+29,2,No bosque - Afloramiento rocoso
+30,2,No bosque - Minería
+33,2,No bosque - Río, lago u océano
+35,2,No bosque - Palma aceitera
+81,2,No bosque - Herbazales o arbustales andinos
+82,2,No bosque - Herbazales o arbustales andinos inundables

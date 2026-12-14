@@ -1,0 +1,39 @@
+{
+  "name": "quindio",
+  "study_area": "Quindío",
+  "base_dir": "..",
+  "source_products": [
+    "MapBiomas Colombia Colección 3.0",
+    "IDEAM-SMByC"
+  ],
+  "classes": [
+    {
+      "code": 1,
+      "label": "Bosque",
+      "color": "#2e7d32"
+    },
+    {
+      "code": 2,
+      "label": "No bosque",
+      "color": "#d6c4a8"
+    }
+  ],
+  "paths": {
+    "input": "datos/input/quindio",
+    "mapbiomas": "datos/input/quindio/mapbiomas",
+    "mapbiomas_historical": "datos/input/quindio/mapbiomas",
+    "mapbiomas_annual": "datos/input/quindio/mapbiomas",
+    "ideam": "datos/input/quindio/ideam",
+    "processed": "datos/processed/recortes_quindio",
+    "mce_weights": "datos/processed/recortes_quindio/mce/weights.json",
+    "mce_drivers": "datos/processed/recortes_quindio/mce/drivers"
+  },
+  "class_mapping": "config/quindio_forest_no_forest.csv",
+  "file_patterns": {
+    "mapbiomas": "mapbiomas_quindio_{year}.tif",
+    "ideam_annual": "ideam_quindio_{year}.tif",
+    "ideam_change": "ideam_quindio_change_2017_2018.tif"
+  },
+  "ideam_legacy_intervals": [],
+  "validation_year": 2024
+}

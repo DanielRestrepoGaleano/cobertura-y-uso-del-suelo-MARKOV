@@ -33,17 +33,24 @@ generado solo porque aparezca en documentación antigua.
   exactitud, métricas por clase, FoM y mapas de desacuerdo/pares.
 - `summarize_calibration.py`: agregado de informes completos y generación del
   informe HTML/SVG/CSV offline.
-- `case_config.py` y `configs/tibu_case.json`: configuración del caso (rutas,
-  patrones de archivo, clases, mapeo, pesos MCE). `--case-config` controla
-  rutas, `file_patterns` (MapBiomas/IDEAM anual y cambio), etiquetas, mapeo y
-  pesos/drivers MCE. `mce_suitability.py` usa `driver_types` de `weights.json`
-  para `distance`/`edge`/`slope`; `ideam_legacy_intervals` controla los
-  intervalos con mapa de cambio y, si está vacío, `--period all` usa intervalos
-  anuales consecutivos. `summarize_calibration.py --case-config` usa etiquetas y
-  colores de clase. Siguen pendientes: adaptadores de otras fuentes, idoneidad
-  para N clases, automatización de drivers y reporte/CSV para N clases.
-- `config/forest_no_forest.csv`: correspondencia aprobada de clases MapBiomas
-  para el análisis binario actual.
+- `case_config.py`, `configs/tibu_case.json` y `configs/quindio_case.json`:
+  configuración del caso (rutas, patrones de archivo, clases, mapeo, pesos MCE).
+  `--case-config` controla rutas, `file_patterns` (MapBiomas/IDEAM anual y
+  cambio), etiquetas, mapeo y pesos/drivers MCE. `mce_weights.py` acepta
+  `--mapbiomas-dir`, `--mapbiomas-pattern`, `--driver-dir`, `--output` y años;
+  `mce_suitability.py` usa `driver_types` de `weights.json` para
+  `distance`/`edge`/`slope`; `ideam_legacy_intervals` controla los intervalos con
+  mapa de cambio y, si está vacío, `--period all` usa intervalos anuales
+  consecutivos. `summarize_calibration.py --case-config` usa etiquetas y colores
+  de clase. El caso Quindío ya se ejecutó con otra cuadrícula, mapeo y pesos.
+  Siguen pendientes: adaptadores de otras fuentes, idoneidad para N clases,
+  automatización de drivers y reporte/CSV para N clases.
+- `config/forest_no_forest.csv`: mapeo binario aprobado para Tibú.
+  `config/quindio_forest_no_forest.csv`: mapeo binario para Quindío, con las
+  clases observadas (9, 29, 81, 82 como no bosque según la leyenda Col 3).
+- `mce_weights.py` y `mce_suitability.py`: calibración y construcción de la
+  idoneidad logística; los casos actuales usan `${case}/mce/weights.json` y
+  `${case}/mce/drivers`.
 - `README.md`: instrucciones de usuario, ejemplos ejecutables y resultados
   documentados. Mantén este archivo sincronizado con los argumentos reales de
   `--help` y con el código.

@@ -314,6 +314,7 @@ def discover_mapbiomas_jobs(
     input_dirs = [MAPBIOMAS_DIR, MAPBIOMAS_HISTORICAL_DIR]
     if period_years is not None:
         input_dirs.append(MAPBIOMAS_ANNUAL_DIR)
+    input_dirs = list(dict.fromkeys(input_dirs))
 
     source_paths = {}
     pattern_regex = filename_pattern_regex(MAPBIOMAS_FILENAME_PATTERN)

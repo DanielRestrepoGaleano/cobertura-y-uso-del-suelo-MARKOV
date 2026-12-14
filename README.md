@@ -106,10 +106,12 @@ archivo de configuración. Ejemplo actual: `configs/tibu_case.json` usa
 **Estado de la extracción:** el caso controla rutas, patrones de nombres,
 mapeo, etiquetas, intervalos IDEAM legados/automáticos, pesos/drivers MCE y
 etiquetas/colores del reporte (`summarize_calibration.py --case-config`).
-Siguen pendientes: adaptadores de otras fuentes, idoneidad para N clases, la
-automatización de drivers y el reporte/CSV para N clases. No cambies las clases
-a más de dos todavía: `--mce`, el reporte y parte de la validación mantienen
-supuestos binarios. La meta es quitar esos supuestos sin romper Tibú.
+Ya se ejecutó el flujo completo en Quindío con otra cuadrícula, otro mapeo de
+clases y pesos propios. Siguen pendientes: adaptadores de otras fuentes,
+idoneidad para N clases, la automatización de drivers y el reporte/CSV para N
+clases. No cambies las clases a más de dos todavía: `--mce`, el reporte y parte
+de la validación mantienen supuestos binarios. La meta es quitar esos supuestos
+sin romper Tibú.
 
 En `weights.json`, `driver_types` permite declarar si cada driver es
 `distance`, `edge` o `slope`; `mce_suitability.py` ya no busca nombres fijos de
@@ -548,6 +550,68 @@ Reproducción:
 detalles de la capa están en `mce_weights.py`, `mce_suitability.py` y
 `mce/weights.json`. Las carpetas parciales de intentos previos se conservan con
 sufijos `_incomplete_block`, `_pe015_aborted`, etc.; no se reutilizan.
+
+### Caso de prueba: Quindío (departamento)
+
+El 14 de diciembre de 2026 se probó el flujo completo fuera de Tibú con el
+departamento de Quindío, usando `configs/quindio_case.json`. Es un área de
+1.933,57 km², con cuadrícula propia de 1900 × 2383 píxeles a 30 m en
+EPSG:3116.
+
+- Límite: `MGN_DPTO_POLITICO.shp`, `DPTO_CCDGO='63'`, extraído con QGIS/GDAL;
+  extensión de trabajo 798150–855150 E, 942570–1014060 N.
+- MapBiomas Colombia 3.0: rasters nacionales 2014, 2019 y 2024 recortados con
+  `gdalwarp` y el polígono departamental.
+- IDEAM: TIFF nacionales 2014, 2019 y 2024 leídos desde los ZIP y recortados a
+  la misma cuadrícula; no se usan intervalos legados
+  (`ideam_legacy_intervals: []`).
+- Mapeo de clases: `config/quindio_forest_no_forest.csv`. Se añadieron las
+  clases observadas en Quindío: `9` (silvicultura), `29` (afloramiento rocoso),
+  `81` y `82` (herbazales/arbustales andinos) se agrupan como **no bosque**;
+  `3` es bosque. La leyenda se verificó en la
+  [leyenda oficial de MapBiomas Colombia Colección 3](https://colombia.mapbiomas.org/wp-content/uploads/sites/3/2025/10/Codigo-de-la-Leyenda-coleccion-3.pdf).
+- DEM: Copernicus GLO-30, tiles `N04_00_W075_00` y `N04_00_W076_00` (~82 MB),
+  recortados y convertidos a pendiente Horn en %.
+- Drivers y pesos: vías, urbanos y ríos del MGN; borde forestal 2014; los pesos
+  logísticos se derivaron para Quindío 2014→2019 con
+  `mce_weights.py --mapbiomas-dir ... --driver-dir ...`.
+  AUC holdout 0,884; AUC externo 2019→2024 0,846.
+
+Resultados con holdout 2024, PE=0, 10 iteraciones y filtro 1:
+
+| Fuente | Configuración | Modelo | Persistencia | Δ (pp) | Q | A | FoM | F1 bosque | F1 no bosque |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MapBiomas | Línea base | 95.19 % | 95.99 % | −0.80 | 0.12 % | 4.68 % | 0.69 % | 92.29 % | 96.51 % |
+| MapBiomas | MCE | 93.10 % | 95.99 % | −2.89 | 0.06 % | 6.84 % | **9.84 %** | 88.96 % | 94.98 % |
+| IDEAM | Línea base | 95.71 % | 95.66 % | +0.05 | 0.47 % | 3.82 % | 4.21 % | 92.00 % | 97.07 % |
+| IDEAM | MCE | 95.48 % | 95.66 % | −0.18 | 0.47 % | 4.05 % | **13.37 %** | 91.57 % | 96.92 % |
+
+Píxeles válidos: MapBiomas 2.148.600; IDEAM 2.145.561. El MCE vuelve a
+intercambiar exactitud/F1 por FoM: aparecen ganancias y pérdidas brutas y sube
+la detección de cambios, pero la exactitud y A no mejoran. Quindío es un caso
+mucho más estable que Tibú, por eso la línea base tiene FoM muy bajo.
+
+Comandos usados:
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --case-config "configs\quindio_case.json" `
+  --source all --period 2014_2019 --proportional-error 0 `
+  --run-label qa_quindio_base
+
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --case-config "configs\quindio_case.json" `
+  --source all --period 2014_2019 --proportional-error 0 `
+  --run-label qa_quindio_mce --mce
+
+.\.venv\Scripts\python.exe summarize_calibration.py `
+  --results-dir "datos\processed\recortes_quindio" `
+  --case-config "configs\quindio_case.json"
+```
+
+Este caso vive en `datos/input/quindio` y `datos/processed/recortes_quindio`
+(excluidos de Git). No requiere cambios de código: solo configuración, datos y
+un mapeo de clases específico.
 
 ### Otros ensayos (calibración MapBiomas y legado)
 

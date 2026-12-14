@@ -70,6 +70,24 @@ class CaseConfigTests(unittest.TestCase):
             ((2013, 2018), (2018, 2023)),
         )
 
+    def test_loads_quindio_case_without_legacy_intervals(self):
+        config = load_case_config(
+            PROJECT_ROOT / "configs" / "quindio_case.json"
+        )
+
+        self.assertEqual(config.name, "quindio")
+        self.assertEqual(config.study_area, "Quindío")
+        self.assertEqual(config.class_labels, {1: "Bosque", 2: "No bosque"})
+        self.assertEqual(config.ideam_legacy_intervals, ())
+        self.assertEqual(
+            config.mapbiomas_pattern,
+            "mapbiomas_quindio_{year}.tif",
+        )
+        self.assertEqual(
+            config.paths["processed"],
+            PROJECT_ROOT / "datos" / "processed" / "recortes_quindio",
+        )
+
     def test_resolves_paths_relative_to_base_dir(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

@@ -3,6 +3,7 @@
 /datos/ideam_bosque_no_bosque/*
 !/datos/ideam_bosque_no_bosque/.gitkeep
 /datos/input/*/*.tif
+/datos/input/quindio/
 /datos/processed/
 /datos/replacement_staging/
 /docs

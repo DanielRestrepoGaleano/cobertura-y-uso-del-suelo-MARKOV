@@ -11,6 +11,7 @@ Uso:
     .\.venv\Scripts\python.exe mce_weights.py
 """
 
+import argparse
 import json
 from pathlib import Path
 
@@ -25,6 +26,7 @@ OUTPUT_PATH = (
     PROJECT_ROOT / "datos" / "processed" / "recortes_tibu" / "mce" / "weights.json"
 )
 MAPBIOMAS_DIR = PROJECT_ROOT / "datos" / "input" / "mapbiomas_2014_2024"
+MAPBIOMAS_PATTERN = "mapbiomas_tibu_{year}.tif"
 DISTANCE_DRIVERS = ("roads", "urban", "hydro", "edge_2014")
 DRIVERS = (*DISTANCE_DRIVERS, "slope")
 DRIVER_TYPES = {
@@ -92,8 +94,45 @@ def _auc(scores, target):
 
 
 def main():
-    first = _read(MAPBIOMAS_DIR / "mapbiomas_tibu_2014.tif")
-    second = _read(MAPBIOMAS_DIR / "mapbiomas_tibu_2019.tif")
+    global DRIVER_DIR, OUTPUT_PATH
+    parser = argparse.ArgumentParser(
+        description="Deriva pesos MCE para un caso a partir de MapBiomas."
+    )
+    parser.add_argument(
+        "--mapbiomas-dir",
+        type=Path,
+        default=MAPBIOMAS_DIR,
+        help="Carpeta con los GeoTIFF MapBiomas del caso.",
+    )
+    parser.add_argument(
+        "--mapbiomas-pattern",
+        default=MAPBIOMAS_PATTERN,
+        help="Patrón de nombres MapBiomas con {year}.",
+    )
+    parser.add_argument(
+        "--driver-dir",
+        type=Path,
+        default=DRIVER_DIR,
+        help="Carpeta con drivers {name}_dist.tif, edge_2014_dist.tif y slope.tif.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT_PATH,
+        help="Ruta del weights.json de salida.",
+    )
+    parser.add_argument("--start-year", type=int, default=2014)
+    parser.add_argument("--end-year", type=int, default=2019)
+    parser.add_argument("--validation-year", type=int, default=2024)
+    args = parser.parse_args()
+
+    DRIVER_DIR = args.driver_dir
+    OUTPUT_PATH = args.output
+    mapbiomas_dir = args.mapbiomas_dir
+    pattern = args.mapbiomas_pattern
+
+    first = _read(mapbiomas_dir / pattern.format(year=args.start_year))
+    second = _read(mapbiomas_dir / pattern.format(year=args.end_year))
     valid = (
         (first == 3)
         & (second != 0)
@@ -131,8 +170,10 @@ def main():
         positive = np.abs(coefficients)
     weights = positive / positive.sum()
 
-    # Validación externa: pérdida 2019->2024 con los mismos pesos.
-    third = _read(MAPBIOMAS_DIR / "mapbiomas_tibu_2024.tif")
+    # Validación externa: pérdida del período siguiente con los mismos pesos.
+    third = _read(
+        mapbiomas_dir / pattern.format(year=args.validation_year)
+    )
     valid_2019 = (second == 3) & (third != 0) & (third != 255)
     index_2019 = np.flatnonzero(valid_2019)
     response_2019 = np.where(third[valid_2019] == 3, 0, 1).astype(np.float64)
@@ -153,7 +194,9 @@ def main():
     auc_external = _auc(scores_2019, response_2019)
 
     payload = {
-        "derived_from": "MapBiomas 2014->2019 forest loss",
+        "derived_from": (
+            f"MapBiomas {args.start_year}->{args.end_year} forest loss"
+        ),
         "drivers": list(DRIVERS),
         "driver_types": DRIVER_TYPES,
         "edge_driver": EDGE_DRIVER,
