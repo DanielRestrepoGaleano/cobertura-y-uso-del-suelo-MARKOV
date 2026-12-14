@@ -37,9 +37,11 @@ generado solo porque aparezca en documentación antigua.
   patrones de archivo, clases, mapeo, pesos MCE). `--case-config` controla
   rutas, `file_patterns` (MapBiomas/IDEAM anual y cambio), etiquetas, mapeo y
   pesos/drivers MCE. `mce_suitability.py` usa `driver_types` de `weights.json`
-  para `distance`/`edge`/`slope`. Siguen pendientes: lógica IDEAM legado,
-  adaptadores de otras fuentes, idoneidad para N clases, automatización de
-  drivers y reporte con etiquetas configurables.
+  para `distance`/`edge`/`slope`; `ideam_legacy_intervals` controla los
+  intervalos con mapa de cambio y, si está vacío, `--period all` usa intervalos
+  anuales consecutivos. Siguen pendientes: adaptadores de otras fuentes,
+  idoneidad para N clases, automatización de drivers y reporte con etiquetas
+  configurables.
 - `config/forest_no_forest.csv`: correspondencia aprobada de clases MapBiomas
   para el análisis binario actual.
 - `README.md`: instrucciones de usuario, ejemplos ejecutables y resultados

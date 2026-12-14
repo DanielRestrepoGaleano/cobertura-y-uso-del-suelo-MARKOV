@@ -41,6 +41,7 @@ class CaseConfig:
     mapbiomas_pattern: str
     ideam_annual_pattern: str
     ideam_change_filename: str
+    ideam_legacy_intervals: tuple[tuple[int, int], ...]
 
     @property
     def class_labels(self):
@@ -145,6 +146,23 @@ def load_case_config(path):
             raise ValueError(f"El patrón {key} debe incluir {{year}}.")
         patterns[key] = value
 
+    raw_legacy = raw.get("ideam_legacy_intervals", [])
+    if not isinstance(raw_legacy, list):
+        raise ValueError("ideam_legacy_intervals debe ser una lista.")
+    legacy_intervals = []
+    for pair in raw_legacy:
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(isinstance(value, int) for value in pair)
+            or pair[0] >= pair[1]
+        ):
+            raise ValueError(
+                "Cada intervalo legado IDEAM debe ser [inicio, fin] con "
+                "inicio < fin."
+            )
+        legacy_intervals.append((pair[0], pair[1]))
+
     return CaseConfig(
         name=name.strip(),
         study_area=study_area.strip(),
@@ -156,4 +174,5 @@ def load_case_config(path):
         mapbiomas_pattern=patterns["mapbiomas"],
         ideam_annual_pattern=patterns["ideam_annual"],
         ideam_change_filename=patterns["ideam_change"],
+        ideam_legacy_intervals=tuple(legacy_intervals),
     )

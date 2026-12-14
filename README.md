@@ -85,6 +85,10 @@ La configuración actual controla:
 - `file_patterns`: patrón de nombres para MapBiomas anual, IDEAM anual e IDEAM
   de cambio. Los patrones anuales deben incluir `{year}`; por defecto reproducen
   los nombres de Tibú.
+- `ideam_legacy_intervals`: pares `[inicio, fin]` que usan el mapa de cambio
+  IDEAM (2013–2018 y 2018–2023 en Tibú). Si se deja vacío, `--period all`
+  descubre intervalos anuales consecutivos con el patrón IDEAM; un caso nuevo
+  debe declararlo explícitamente.
 - `validation_year` (informativo por ahora).
 - Rutas de pesos y drivers MCE, si no se pasan `--mce-weights`/`--mce-drivers`.
 
@@ -100,12 +104,11 @@ archivo de configuración. Ejemplo actual: `configs/tibu_case.json` usa
 ```
 
 **Estado de la extracción:** el caso controla rutas, patrones de nombres,
-mapeo, etiquetas y pesos/drivers MCE. Siguen pendientes: la lógica IDEAM
-legado (2013/2018/2023), adaptadores de otras fuentes, idoneidad para N clases,
-la automatización de drivers y el reporte con etiquetas configurables. No
-cambies las clases a más de dos todavía: `--mce`, el reporte y parte de la
-validación mantienen supuestos binarios. La meta es quitar esos supuestos sin
-romper Tibú.
+mapeo, etiquetas, intervalos IDEAM legados/automáticos y pesos/drivers MCE.
+Siguen pendientes: adaptadores de otras fuentes, idoneidad para N clases, la
+automatización de drivers y el reporte con etiquetas configurables. No cambies
+las clases a más de dos todavía: `--mce`, el reporte y parte de la validación
+mantienen supuestos binarios. La meta es quitar esos supuestos sin romper Tibú.
 
 En `weights.json`, `driver_types` permite declarar si cada driver es
 `distance`, `edge` o `slope`; `mce_suitability.py` ya no busca nombres fijos de

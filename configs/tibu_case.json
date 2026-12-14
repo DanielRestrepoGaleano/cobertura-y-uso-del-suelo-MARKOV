@@ -34,5 +34,9 @@
     "ideam_annual": "ideam_tibu_{year}.tif",
     "ideam_change": "ideam_tibu_change_2017_2018.tif"
   },
+  "ideam_legacy_intervals": [
+    [2013, 2018],
+    [2018, 2023]
+  ],
   "validation_year": 2024
 }

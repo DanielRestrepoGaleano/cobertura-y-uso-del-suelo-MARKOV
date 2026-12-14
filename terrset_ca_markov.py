@@ -29,6 +29,7 @@ IDEAM_FILENAMES = {
     "change_2017_2018": IDEAM_CHANGE_FILENAME,
     2023: IDEAM_ANNUAL_FILENAME_PATTERN.format(year=2023),
 }
+IDEAM_LEGACY_INTERVALS = ((2013, 2018), (2018, 2023))
 PROPORTIONAL_ERROR = 0.15
 BACKGROUND_OPTION = 1
 CA_ITERATIONS = 10
@@ -52,7 +53,7 @@ def apply_case_config(case_config):
     """
     global DATA_DIR, INPUT_DIR, PROCESSED_DIR
     global MAPBIOMAS_DIR, MAPBIOMAS_HISTORICAL_DIR, MAPBIOMAS_ANNUAL_DIR
-    global IDEAM_DIR, IDEAM_FILENAMES
+    global IDEAM_DIR, IDEAM_FILENAMES, IDEAM_LEGACY_INTERVALS
     global MAPBIOMAS_FILENAME_PATTERN, IDEAM_ANNUAL_FILENAME_PATTERN
     global IDEAM_CHANGE_FILENAME
 
@@ -71,6 +72,7 @@ def apply_case_config(case_config):
         "change_2017_2018": IDEAM_CHANGE_FILENAME,
         2023: IDEAM_ANNUAL_FILENAME_PATTERN.format(year=2023),
     }
+    IDEAM_LEGACY_INTERVALS = case_config.ideam_legacy_intervals
 
 
 @dataclass(frozen=True)
@@ -602,11 +604,11 @@ def discover_ideam_jobs(experiment_label=None, period_filter="all"):
     import numpy as np
     import rasterio
 
-    legacy_intervals = ((2013, 2018), (2018, 2023))
-    legacy_period = period_filter == "all" or period_filter in {
+    legacy_intervals = IDEAM_LEGACY_INTERVALS
+    legacy_period = period_filter in {
         f"{start_year}_{end_year}"
         for start_year, end_year in legacy_intervals
-    }
+    } or (period_filter == "all" and bool(legacy_intervals))
 
     if legacy_period:
         source_paths = {
@@ -628,6 +630,27 @@ def discover_ideam_jobs(experiment_label=None, period_filter="all"):
             2023: {0, 1, 2, 3, 255},
         }
         reference_key = 2013
+    elif period_filter == "all":
+        pattern_regex = filename_pattern_regex(IDEAM_ANNUAL_FILENAME_PATTERN)
+        glob_pattern = IDEAM_ANNUAL_FILENAME_PATTERN.format(year="*")
+        years = []
+        if IDEAM_DIR.is_dir():
+            for path in IDEAM_DIR.glob(glob_pattern):
+                match = pattern_regex.fullmatch(path.name)
+                if match is not None:
+                    years.append(int(match.group(1)))
+        years = sorted(set(years))
+        if len(years) < 2:
+            return []
+        source_paths = {
+            year: IDEAM_DIR / IDEAM_ANNUAL_FILENAME_PATTERN.format(year=year)
+            for year in years
+        }
+        intervals = tuple(zip(years, years[1:]))
+        known_values = {
+            year: {0, 1, 2, 3, 255} for year in source_paths
+        }
+        reference_key = years[0]
     else:
         start_year, end_year = (
             int(value) for value in period_filter.split("_")

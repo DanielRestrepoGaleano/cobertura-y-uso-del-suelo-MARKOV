@@ -2,6 +2,11 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import numpy as np
+import rasterio
+from rasterio.transform import from_origin
 
 import terrset_ca_markov
 from case_config import load_case_config
@@ -59,6 +64,10 @@ class CaseConfigTests(unittest.TestCase):
         self.assertEqual(
             config.ideam_annual_pattern,
             "ideam_tibu_{year}.tif",
+        )
+        self.assertEqual(
+            config.ideam_legacy_intervals,
+            ((2013, 2018), (2018, 2023)),
         )
 
     def test_resolves_paths_relative_to_base_dir(self):
@@ -124,6 +133,53 @@ class CaseConfigTests(unittest.TestCase):
         self.assertEqual(match.group(1), "2015")
         self.assertIsNone(pattern.fullmatch("cubierta_2015_final.tif"))
 
+    def test_discovers_ideam_annual_all_without_legacy(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            ideam_dir = root / "ideam"
+            ideam_dir.mkdir()
+            transform = from_origin(1_000, 2_000, 30, 30)
+            for year, value in ((2014, 2), (2019, 1), (2024, 1)):
+                with rasterio.open(
+                    ideam_dir / f"ideam_tibu_{year}.tif",
+                    "w",
+                    driver="GTiff",
+                    height=4,
+                    width=4,
+                    count=1,
+                    dtype="uint8",
+                    crs="EPSG:3116",
+                    transform=transform,
+                    nodata=0,
+                ) as dataset:
+                    dataset.write(
+                        np.full((4, 4), value, dtype=np.uint8),
+                        1,
+                    )
+            with (
+                patch.object(terrset_ca_markov, "IDEAM_DIR", ideam_dir),
+                patch.object(
+                    terrset_ca_markov,
+                    "PROCESSED_DIR",
+                    root / "processed",
+                ),
+                patch.object(
+                    terrset_ca_markov,
+                    "IDEAM_LEGACY_INTERVALS",
+                    (),
+                ),
+            ):
+                jobs = terrset_ca_markov.discover_ideam_jobs(
+                    period_filter="all"
+                )
+
+            self.assertEqual(
+                [job.name for job in jobs],
+                ["ideam_2014_2019", "ideam_2019_2024"],
+            )
+            self.assertEqual(jobs[0].validation_year, 2024)
+            self.assertIsNone(jobs[1].validation_year)
+
     def test_apply_case_config_updates_engine_paths(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -144,6 +200,7 @@ class CaseConfigTests(unittest.TestCase):
                     "MAPBIOMAS_FILENAME_PATTERN",
                     "IDEAM_ANNUAL_FILENAME_PATTERN",
                     "IDEAM_CHANGE_FILENAME",
+                    "IDEAM_LEGACY_INTERVALS",
                 )
             }
             try:
@@ -154,6 +211,7 @@ class CaseConfigTests(unittest.TestCase):
                     terrset_ca_markov.IDEAM_FILENAMES[2013],
                     "ideam_tibu_2013.tif",
                 )
+                self.assertEqual(terrset_ca_markov.IDEAM_LEGACY_INTERVALS, ())
             finally:
                 for name, value in original.items():
                     setattr(terrset_ca_markov, name, value)
