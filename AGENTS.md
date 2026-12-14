@@ -136,6 +136,11 @@ actualiza sus pruebas y documentación relacionada.
   **línea base y MCE como configuraciones con intercambio**, no como que MCE sea
   superior; no elijas con 2024. `--mce` requiere `--run-label` y alinea el `.rdc`
   de idoneidad con el t2; no reutilices carpetas parciales.
+- Calibración histórica MapBiomas (Tibú, PE=0): 2008–2013→2018 FoM base 1.91 /
+  MCE 7.93; 2013–2018→2023 base 5.43 / MCE 12.07. Probar 5, 10 y 15 iteraciones
+  CA en 2013–2018 dio las mismas métricas. El 2024 MCE (11.76) cae en ese rango.
+  Quindío es solo caso de verificación, no zona de estudio; la sensibilidad
+  9=bosque vs 9=no bosque cambia FoM 0.69→0.57; no elijas el mapeo por Quindío.
 - Describe resultados como concordancia con productos MapBiomas/IDEAM, no como
   precisión frente a verdad de campo. Registra el número de píxeles válidos y
   las exclusiones cuando informes métricas.

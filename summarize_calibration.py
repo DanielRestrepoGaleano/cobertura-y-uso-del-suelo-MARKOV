@@ -414,10 +414,30 @@ def _maps_html(results, class_labels=None, class_colors=None):
         '<span><span class="swatch" style="background:#1565c0"></span>Cambio inverso</span>'
         '</p>'
     )
+    label1 = _svg_text(class_labels.get(1, "Bosque"))
+    label2 = _svg_text(class_labels.get(2, "No bosque"))
+    explanation = (
+        '<div class="note legend-note">'
+        "<p><strong>Proyección:</strong> salida de CA_MARKOV. "
+        "<strong>Observado:</strong> producto de referencia. "
+        "<strong>Mapa inicial:</strong> estado de partida del intervalo.</p>"
+        f'<p><strong>Clases:</strong> <span class="swatch" style="background:'
+        f'{_svg_text(class_colors.get(1, "#2e7d32"))}"></span>{label1} y '
+        f'<span class="swatch" style="background:'
+        f'{_svg_text(class_colors.get(2, "#d6c4a8"))}"></span>{label2}. '
+        "El gris es NoData o queda fuera del polígono válido.</p>"
+        "<p><strong>Desacuerdo:</strong> verde = la proyección y el observado "
+        "coinciden; rojo = no coinciden; gris = excluido.</p>"
+        "<p><strong>Pares observado/predicho:</strong> verde = ambos "
+        f"{label1}; beige = ambos {label2}; rojo = observado {label1} y "
+        f"predicho {label2}; azul = observado {label2} y predicho {label1}.</p>"
+        "</div>"
+    )
     return (
         "<h2>Mapas</h2>"
         '<p class="note">Vista previa a 600 px; los rásteres completos están '
         "en las carpetas de validación.</p>"
+        + explanation
         + legend
         + "".join(blocks)
     )
@@ -679,6 +699,7 @@ details{{margin:1rem 0}}summary{{cursor:pointer;font-weight:bold;color:#1f4e78}}
 .legend{{display:flex;gap:1rem;flex-wrap:wrap;font-size:.85rem}}
 .swatch{{display:inline-block;width:14px;height:14px;margin-right:.3rem;vertical-align:middle;border:1px solid #999}}
 .matrix{{width:auto;margin:.5rem 0}}.matrix th,.matrix td{{padding:.4rem .6rem;text-align:center}}
+.legend-note p{{margin:.35rem 0}}
 </style>
 </head>
 <body>
@@ -689,6 +710,14 @@ un porcentaje de error. Use los períodos de calibración para elegir parámetro
 no seleccione parámetros con el holdout de 2024 (o el de 2023 en el legado).
 El orden de las filas es el de las corridas; no es una serie temporal y por eso
 no se dibuja una tendencia lineal.</p>
+<p class="note"><strong>Cómo leer las métricas:</strong> la exactitud global es
+el porcentaje de píxeles válidos bien clasificados; la persistencia es la
+exactitud de dejar el mapa inicial sin cambios. <strong>Q</strong> (desacuerdo
+de cantidad) mide cuánto difieren los totales de cada clase; <strong>A</strong>
+(desacuerdo de localización) mide cuánto difieren los píxeles dentro de esos
+totales; <strong>FoM</strong> mide aciertos de cambio frente a falsas alarmas,
+cambios omitidos y transiciones equivocadas. Un FoM bajo no es un error de
+cálculo: indica poca habilidad espacial para localizar cambios.</p>
 <h2>Exactitud general</h2><div class="chart">{accuracy_svg}</div>
 <h2>Detección de cambios</h2><div class="chart">{fom_svg}</div>
 <h2>Métricas y parámetros</h2>

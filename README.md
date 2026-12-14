@@ -115,9 +115,10 @@ sin romper Tibú.
 
 En `weights.json`, `driver_types` permite declarar si cada driver es
 `distance`, `edge` o `slope`; `mce_suitability.py` ya no busca nombres fijos de
-vías/urbanos/ríos. El script `mce_weights.py` sigue siendo la calibración
-específica de Tibú; para otro caso se puede aportar un `weights.json` propio o
-generalizar después ese entrenamiento.
+vías/urbanos/ríos. `mce_weights.py` acepta `--mapbiomas-dir` repetible,
+`--mapbiomas-pattern`, `--edge-driver`, `--validation-edge-driver`,
+`--driver-dir`, `--output` y los años de entrenamiento/validación; con eso se
+reentrenaron los pesos de 2008–2013 y 2013–2018 sin reutilizar los de 2014–2019.
 
 ### MapBiomas Colombia, Colección 3
 
@@ -612,6 +613,49 @@ Comandos usados:
 Este caso vive en `datos/input/quindio` y `datos/processed/recortes_quindio`
 (excluidos de Git). No requiere cambios de código: solo configuración, datos y
 un mapeo de clases específico.
+
+### Calibración histórica MapBiomas y sensibilidad de clases
+
+El 14 de diciembre de 2026 se corrieron dos períodos históricos de MapBiomas
+(Tibú) con PE=0 para comprobar si la configuración actual es estable fuera de
+2024. Los pesos de idoneidad se entrenaron para cada período (borde 2008/2013 y
+validación 2018/2023) y no se reutilizaron los pesos de 2014–2019.
+
+| Período → validación | Configuración | Modelo | Persistencia | Q | A | FoM |
+|---|---|---|---:|---:|---:|---:|
+| 2008–2013 → 2018 | Línea base | 86.01 % | 87.49 % | 6.01 % | 7.97 % | 1.91 % |
+| 2008–2013 → 2018 | MCE | 80.39 % | 87.49 % | 6.01 % | 13.60 % | 7.93 % |
+| 2013–2018 → 2023 | Línea base | 80.21 % | 84.17 % | 2.01 % | 17.78 % | 5.43 % |
+| 2013–2018 → 2023 | MCE | 78.40 % | 84.17 % | 2.01 % | 19.59 % | 12.07 % |
+
+- AUC de idoneidad 2008–2013: 0,716 holdout / 0,602 externo; 2013–2018:
+  0,683 / 0,554.
+- Probar 5, 10 y 15 iteraciones CA en 2013–2018 dio las mismas métricas (FoM
+  12,07); las iteraciones no están mejorando el resultado con esta
+  configuración.
+- El FoM 2024 de Tibú (11,76 % con MCE) cae dentro del rango histórico
+  observado (7,93–12,07 %): no es un caso anómalo.
+- En todos los períodos el modelo queda por debajo de la persistencia en
+  exactitud; el MCE sube FoM y baja exactitud/F1/A.
+
+**Sensibilidad de clases en Quindío** (solo como caso de verificación; no es la
+zona de estudio). Se comparó el mapeo actual, con `9` (silvicultura) como no
+bosque, frente a un escenario que la agrupa como bosque:
+
+| Mapeo | Modelo | Q | A | FoM | F1 bosque | F1 no bosque |
+|---|---:|---:|---:|---:|---:|---:|
+| 9 = no bosque (actual) | 95.19 % | 0.12 % | 4.68 % | 0.69 % | 92.29 % | 96.51 % |
+| 9 = bosque (sensibilidad) | 94.91 % | 0.05 % | 5.04 % | 0.57 % | 92.63 % | 96.11 % |
+
+La definición de bosque cambia las métricas de forma moderada. El mapeo actual
+es coherente con la leyenda Col 3 (9 es silvicultura, dentro de área
+agropecuaria); el escenario alternativo se documenta como sensibilidad, no como
+la definición principal.
+
+Los informes ahora explican la leyenda en el HTML: qué significa cada color,
+qué es desacuerdo, qué son los pares observado/predicho, qué es la gris de
+NoData y cómo se leen Q, A y FoM. Tibú tiene 19 filas y 95 mapas; Quindío 5
+filas y 25 mapas.
 
 ### Otros ensayos (calibración MapBiomas y legado)
 

@@ -93,16 +93,33 @@ def _auc(scores, target):
     )
 
 
+def _find_mapbiomas(directories, pattern, year):
+    filename = pattern.format(year=year)
+    for directory in directories:
+        path = Path(directory) / filename
+        if path.is_file():
+            return path
+    raise FileNotFoundError(
+        "No se encontró el mapa MapBiomas "
+        f"{filename} en {', '.join(str(path) for path in directories)}."
+    )
+
+
 def main():
     global DRIVER_DIR, OUTPUT_PATH
+    global DISTANCE_DRIVERS, DRIVERS, DRIVER_TYPES, EDGE_DRIVER
     parser = argparse.ArgumentParser(
         description="Deriva pesos MCE para un caso a partir de MapBiomas."
     )
     parser.add_argument(
         "--mapbiomas-dir",
         type=Path,
-        default=MAPBIOMAS_DIR,
-        help="Carpeta con los GeoTIFF MapBiomas del caso.",
+        action="append",
+        default=None,
+        help=(
+            "Carpeta con los GeoTIFF MapBiomas del caso; puede repetirse "
+            "para combinar series histórica y anual."
+        ),
     )
     parser.add_argument(
         "--mapbiomas-pattern",
@@ -121,6 +138,16 @@ def main():
         default=OUTPUT_PATH,
         help="Ruta del weights.json de salida.",
     )
+    parser.add_argument(
+        "--edge-driver",
+        default="edge_2014",
+        help="Nombre del driver de borde de entrenamiento.",
+    )
+    parser.add_argument(
+        "--validation-edge-driver",
+        default="edge_2019",
+        help="Nombre del driver de borde para la validación externa.",
+    )
     parser.add_argument("--start-year", type=int, default=2014)
     parser.add_argument("--end-year", type=int, default=2019)
     parser.add_argument("--validation-year", type=int, default=2024)
@@ -128,11 +155,25 @@ def main():
 
     DRIVER_DIR = args.driver_dir
     OUTPUT_PATH = args.output
-    mapbiomas_dir = args.mapbiomas_dir
+    EDGE_DRIVER = args.edge_driver
+    DISTANCE_DRIVERS = ("roads", "urban", "hydro", EDGE_DRIVER)
+    DRIVERS = (*DISTANCE_DRIVERS, "slope")
+    DRIVER_TYPES = {
+        "roads": "distance",
+        "urban": "distance",
+        "hydro": "distance",
+        EDGE_DRIVER: "edge",
+        "slope": "slope",
+    }
+    mapbiomas_dirs = args.mapbiomas_dir or [MAPBIOMAS_DIR]
     pattern = args.mapbiomas_pattern
 
-    first = _read(mapbiomas_dir / pattern.format(year=args.start_year))
-    second = _read(mapbiomas_dir / pattern.format(year=args.end_year))
+    first = _read(
+        _find_mapbiomas(mapbiomas_dirs, pattern, args.start_year)
+    )
+    second = _read(
+        _find_mapbiomas(mapbiomas_dirs, pattern, args.end_year)
+    )
     valid = (
         (first == 3)
         & (second != 0)
@@ -148,7 +189,7 @@ def main():
         response = response[positions]
 
     maxima = _driver_maxima(first == 3)
-    features_all = _build_features(first.shape, maxima, "edge_2014")
+    features_all = _build_features(first.shape, maxima, EDGE_DRIVER)
     features_raw = features_all.reshape(-1, features_all.shape[-1])[forest_index]
     target = response
 
@@ -172,7 +213,7 @@ def main():
 
     # Validación externa: pérdida del período siguiente con los mismos pesos.
     third = _read(
-        mapbiomas_dir / pattern.format(year=args.validation_year)
+        _find_mapbiomas(mapbiomas_dirs, pattern, args.validation_year)
     )
     valid_2019 = (second == 3) & (third != 0) & (third != 255)
     index_2019 = np.flatnonzero(valid_2019)
@@ -185,7 +226,11 @@ def main():
         )
         index_2019 = index_2019[positions]
         response_2019 = response_2019[positions]
-    features_2019 = _build_features(second.shape, maxima, "edge_2019")
+    features_2019 = _build_features(
+        second.shape,
+        maxima,
+        args.validation_edge_driver,
+    )
     features_2019 = features_2019.reshape(-1, features_2019.shape[-1])[index_2019]
     features_2019 = (features_2019 - mean) / deviation
     scores_2019 = (
@@ -214,11 +259,11 @@ def main():
             name: float(value)
             for name, value in zip(DRIVERS, weights)
         },
-        "auc_holdout_2014_2019": auc_holdout,
-        "auc_external_2019_2024": auc_external,
+        "auc_holdout": auc_holdout,
+        "auc_external": auc_external,
         "sample_size": int(forest_index.size),
         "validation_sample_size": int(index_2019.size),
-        "loss_rate_2014_2019": float(target.mean()),
+        "loss_rate": float(target.mean()),
         "notes": (
             "Pendiente: Copernicus DEM GLO-30, pendiente Horn en %. "
             "Sin PNN/resguardo (no están en el MGN). Los pesos se normalizan "
@@ -235,11 +280,15 @@ def main():
 
 def _build_features(shape, maxima, edge_name):
     columns = []
-    for name in ("roads", "urban", "hydro"):
-        distance = _read(DRIVER_DIR / f"{name}_dist.tif")
-        columns.append(_proximity(distance, maxima[name]))
-    edge = _read(DRIVER_DIR / f"{edge_name}_dist.tif")
-    columns.append(_proximity(edge, maxima["edge_2014"]))
+    for name in DISTANCE_DRIVERS:
+        if name == EDGE_DRIVER:
+            file_name = edge_name
+            maximum = maxima[EDGE_DRIVER]
+        else:
+            file_name = name
+            maximum = maxima[name]
+        distance = _read(DRIVER_DIR / f"{file_name}_dist.tif")
+        columns.append(_proximity(distance, maximum))
     slope = _read(DRIVER_DIR / "slope.tif").astype(np.float32)
     slope[slope < 0] = 0.0
     columns.append(slope)
