@@ -17,6 +17,9 @@ REQUIRED_PATH_KEYS = (
     "ideam",
     "processed",
 )
+DEFAULT_MAPBIOMAS_PATTERN = "mapbiomas_tibu_{year}.tif"
+DEFAULT_IDEAM_ANNUAL_PATTERN = "ideam_tibu_{year}.tif"
+DEFAULT_IDEAM_CHANGE_FILENAME = "ideam_tibu_change_2017_2018.tif"
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,9 @@ class CaseConfig:
     classes: tuple[ClassSpec, ...]
     class_mapping: Path | None
     validation_year: int | None
+    mapbiomas_pattern: str
+    ideam_annual_pattern: str
+    ideam_change_filename: str
 
     @property
     def class_labels(self):
@@ -123,6 +129,22 @@ def load_case_config(path):
     if validation_year is not None and not isinstance(validation_year, int):
         raise ValueError("validation_year debe ser un entero o null.")
 
+    raw_patterns = raw.get("file_patterns", {})
+    if not isinstance(raw_patterns, dict):
+        raise ValueError("La sección file_patterns debe ser un objeto.")
+    patterns = {}
+    for key, default in (
+        ("mapbiomas", DEFAULT_MAPBIOMAS_PATTERN),
+        ("ideam_annual", DEFAULT_IDEAM_ANNUAL_PATTERN),
+        ("ideam_change", DEFAULT_IDEAM_CHANGE_FILENAME),
+    ):
+        value = raw_patterns.get(key, default)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"El patrón {key} debe ser una cadena no vacía.")
+        if key != "ideam_change" and "{year}" not in value:
+            raise ValueError(f"El patrón {key} debe incluir {{year}}.")
+        patterns[key] = value
+
     return CaseConfig(
         name=name.strip(),
         study_area=study_area.strip(),
@@ -131,4 +153,7 @@ def load_case_config(path):
         classes=tuple(classes),
         class_mapping=class_mapping_path,
         validation_year=validation_year,
+        mapbiomas_pattern=patterns["mapbiomas"],
+        ideam_annual_pattern=patterns["ideam_annual"],
+        ideam_change_filename=patterns["ideam_change"],
     )

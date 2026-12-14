@@ -1,12 +1,20 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import rasterio
 from rasterio.transform import from_origin
 
-from mce_suitability import _forest_edge, _proximity, _write_uint8, probability
+from mce_suitability import (
+    _forest_edge,
+    _proximity,
+    _write_uint8,
+    build_features,
+    probability,
+)
 
 
 class SuitabilityTests(unittest.TestCase):
@@ -63,6 +71,62 @@ class SuitabilityTests(unittest.TestCase):
             with rasterio.open(path) as dataset:
                 self.assertEqual(dataset.driver, "GTiff")
                 self.assertEqual(dataset.read(1).sum(), 16)
+
+    def test_build_features_uses_declared_driver_types(self):
+        with TemporaryDirectory() as temporary_directory:
+            driver_dir = Path(temporary_directory)
+            transform = from_origin(1_000, 2_000, 30, 30)
+            for name, values in (
+                ("roads_dist", np.zeros((4, 4), dtype=np.float32)),
+                ("slope", np.full((4, 4), 10.0, dtype=np.float32)),
+            ):
+                with rasterio.open(
+                    driver_dir / f"{name}.tif",
+                    "w",
+                    driver="GTiff",
+                    height=4,
+                    width=4,
+                    count=1,
+                    dtype="float32",
+                    crs="EPSG:3116",
+                    transform=transform,
+                ) as dataset:
+                    dataset.write(values, 1)
+            weights = {
+                "drivers": ["roads", "edge_2014", "slope"],
+                "driver_types": {
+                    "roads": "distance",
+                    "edge_2014": "edge",
+                    "slope": "slope",
+                },
+                "edge_driver": "edge_2014",
+                "max_distance_m": {"roads": 300.0, "edge_2014": 300.0},
+                "standardization": {"mean": [0.0] * 3, "std": [1.0] * 3},
+                "coefficients": {
+                    "roads": 1.0,
+                    "edge_2014": 1.0,
+                    "slope": 1.0,
+                },
+            }
+            job = SimpleNamespace(map_t1="t1.rst")
+
+            with patch(
+                "mce_suitability._edge_distance",
+                return_value=np.zeros((4, 4), dtype=np.float32),
+            ):
+                features = build_features(
+                    job,
+                    np.ones((4, 4), dtype=np.uint8),
+                    {},
+                    weights,
+                    driver_dir,
+                    driver_dir,
+                )
+
+            self.assertEqual(features.shape, (4, 4, 3))
+            self.assertAlmostEqual(float(features[0, 0, 0]), 255.0, places=3)
+            self.assertAlmostEqual(float(features[0, 0, 1]), 255.0, places=3)
+            self.assertAlmostEqual(float(features[0, 0, 2]), 10.0, places=3)
 
 
 if __name__ == "__main__":

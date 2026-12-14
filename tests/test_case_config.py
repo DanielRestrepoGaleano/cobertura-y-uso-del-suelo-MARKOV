@@ -52,6 +52,14 @@ class CaseConfigTests(unittest.TestCase):
             config.class_mapping,
             PROJECT_ROOT / "config" / "forest_no_forest.csv",
         )
+        self.assertEqual(
+            config.mapbiomas_pattern,
+            "mapbiomas_tibu_{year}.tif",
+        )
+        self.assertEqual(
+            config.ideam_annual_pattern,
+            "ideam_tibu_{year}.tif",
+        )
 
     def test_resolves_paths_relative_to_base_dir(self):
         with TemporaryDirectory() as temporary_directory:
@@ -77,6 +85,17 @@ class CaseConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicado"):
                 load_case_config(config_path)
 
+    def test_rejects_pattern_without_year(self):
+        with TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "config.json"
+            _minimal_case(config_path)
+            payload = json.loads(config_path.read_text(encoding="utf-8"))
+            payload["file_patterns"] = {"mapbiomas": "mapbiomas_fijo.tif"}
+            config_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "year"):
+                load_case_config(config_path)
+
     def test_rejects_missing_required_path(self):
         with TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "config.json"
@@ -94,6 +113,17 @@ class CaseConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ideam"):
                 load_case_config(config_path)
 
+    def test_filename_pattern_captures_year(self):
+        pattern = terrset_ca_markov.filename_pattern_regex(
+            "cubierta_{year}.tif"
+        )
+
+        match = pattern.fullmatch("cubierta_2015.tif")
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1), "2015")
+        self.assertIsNone(pattern.fullmatch("cubierta_2015_final.tif"))
+
     def test_apply_case_config_updates_engine_paths(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -110,12 +140,20 @@ class CaseConfigTests(unittest.TestCase):
                     "MAPBIOMAS_HISTORICAL_DIR",
                     "MAPBIOMAS_ANNUAL_DIR",
                     "IDEAM_DIR",
+                    "IDEAM_FILENAMES",
+                    "MAPBIOMAS_FILENAME_PATTERN",
+                    "IDEAM_ANNUAL_FILENAME_PATTERN",
+                    "IDEAM_CHANGE_FILENAME",
                 )
             }
             try:
                 terrset_ca_markov.apply_case_config(config)
                 self.assertEqual(terrset_ca_markov.PROCESSED_DIR, root / "processed")
                 self.assertEqual(terrset_ca_markov.IDEAM_DIR, root / "input" / "ideam")
+                self.assertEqual(
+                    terrset_ca_markov.IDEAM_FILENAMES[2013],
+                    "ideam_tibu_2013.tif",
+                )
             finally:
                 for name, value in original.items():
                     setattr(terrset_ca_markov, name, value)

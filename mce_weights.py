@@ -1,11 +1,11 @@
 r"""Deriva pesos MCE a partir de transiciones observadas.
 
 Ajusta una regresión logística de la pérdida de bosque 2014->2019 (MapBiomas)
-sobre cuatro proximidades: vías, urbanos, ríos y borde forestal 2014. Los
-coeficientes estandarizados se normalizan como pesos para la superficie de
-presión del MCE.
+sobre cinco drivers: vías, urbanos, ríos, borde forestal 2014 y pendiente
+Copernicus. Los coeficientes estandarizados se normalizan como pesos para la
+superficie de presión del MCE.
 
-No usa pendiente (no hay DEM local) ni áreas protegidas (no están en el MGN).
+Sin áreas protegidas (no están en el MGN).
 
 Uso:
     .\.venv\Scripts\python.exe mce_weights.py
@@ -27,6 +27,14 @@ OUTPUT_PATH = (
 MAPBIOMAS_DIR = PROJECT_ROOT / "datos" / "input" / "mapbiomas_2014_2024"
 DISTANCE_DRIVERS = ("roads", "urban", "hydro", "edge_2014")
 DRIVERS = (*DISTANCE_DRIVERS, "slope")
+DRIVER_TYPES = {
+    "roads": "distance",
+    "urban": "distance",
+    "hydro": "distance",
+    "edge_2014": "edge",
+    "slope": "slope",
+}
+EDGE_DRIVER = "edge_2014"
 SAMPLE_SIZE = 300_000
 VALIDATION_SAMPLE_SIZE = 150_000
 RANDOM_SEED = 42
@@ -147,6 +155,8 @@ def main():
     payload = {
         "derived_from": "MapBiomas 2014->2019 forest loss",
         "drivers": list(DRIVERS),
+        "driver_types": DRIVER_TYPES,
+        "edge_driver": EDGE_DRIVER,
         "max_distance_m": maxima,
         "standardization": {
             "mean": mean.tolist(),

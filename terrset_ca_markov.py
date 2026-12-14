@@ -21,16 +21,26 @@ MAPBIOMAS_HISTORICAL_DIR = INPUT_DIR / "mapbiomas_historical"
 MAPBIOMAS_ANNUAL_DIR = INPUT_DIR / "mapbiomas_2014_2024"
 IDEAM_DIR = INPUT_DIR / "ideam"
 
+MAPBIOMAS_FILENAME_PATTERN = "mapbiomas_tibu_{year}.tif"
+IDEAM_ANNUAL_FILENAME_PATTERN = "ideam_tibu_{year}.tif"
+IDEAM_CHANGE_FILENAME = "ideam_tibu_change_2017_2018.tif"
 IDEAM_FILENAMES = {
-    2013: "ideam_tibu_2013.tif",
-    "change_2017_2018": "ideam_tibu_change_2017_2018.tif",
-    2023: "ideam_tibu_2023.tif",
+    2013: IDEAM_ANNUAL_FILENAME_PATTERN.format(year=2013),
+    "change_2017_2018": IDEAM_CHANGE_FILENAME,
+    2023: IDEAM_ANNUAL_FILENAME_PATTERN.format(year=2023),
 }
 PROPORTIONAL_ERROR = 0.15
 BACKGROUND_OPTION = 1
 CA_ITERATIONS = 10
 CA_FILTER_TYPE = 1
 NODATA_VALUE = 255
+
+
+def filename_pattern_regex(pattern):
+    if "{year}" not in pattern:
+        raise ValueError(f"El patrón de archivo debe incluir {{year}}: {pattern}")
+    escaped = re.escape(pattern).replace(re.escape("{year}"), r"(\d{4})")
+    return re.compile(escaped)
 
 
 def apply_case_config(case_config):
@@ -42,7 +52,9 @@ def apply_case_config(case_config):
     """
     global DATA_DIR, INPUT_DIR, PROCESSED_DIR
     global MAPBIOMAS_DIR, MAPBIOMAS_HISTORICAL_DIR, MAPBIOMAS_ANNUAL_DIR
-    global IDEAM_DIR
+    global IDEAM_DIR, IDEAM_FILENAMES
+    global MAPBIOMAS_FILENAME_PATTERN, IDEAM_ANNUAL_FILENAME_PATTERN
+    global IDEAM_CHANGE_FILENAME
 
     INPUT_DIR = case_config.paths["input"]
     DATA_DIR = INPUT_DIR.parent
@@ -51,6 +63,14 @@ def apply_case_config(case_config):
     MAPBIOMAS_HISTORICAL_DIR = case_config.paths["mapbiomas_historical"]
     MAPBIOMAS_ANNUAL_DIR = case_config.paths["mapbiomas_annual"]
     IDEAM_DIR = case_config.paths["ideam"]
+    MAPBIOMAS_FILENAME_PATTERN = case_config.mapbiomas_pattern
+    IDEAM_ANNUAL_FILENAME_PATTERN = case_config.ideam_annual_pattern
+    IDEAM_CHANGE_FILENAME = case_config.ideam_change_filename
+    IDEAM_FILENAMES = {
+        2013: IDEAM_ANNUAL_FILENAME_PATTERN.format(year=2013),
+        "change_2017_2018": IDEAM_CHANGE_FILENAME,
+        2023: IDEAM_ANNUAL_FILENAME_PATTERN.format(year=2023),
+    }
 
 
 @dataclass(frozen=True)
@@ -294,11 +314,13 @@ def discover_mapbiomas_jobs(
         input_dirs.append(MAPBIOMAS_ANNUAL_DIR)
 
     source_paths = {}
+    pattern_regex = filename_pattern_regex(MAPBIOMAS_FILENAME_PATTERN)
+    glob_pattern = MAPBIOMAS_FILENAME_PATTERN.format(year="*")
     for input_dir in input_dirs:
         if not input_dir.is_dir():
             continue
-        for path in input_dir.glob("mapbiomas_tibu_*.tif"):
-            match = re.fullmatch(r"mapbiomas_tibu_(\d{4})\.tif", path.name)
+        for path in input_dir.glob(glob_pattern):
+            match = pattern_regex.fullmatch(path.name)
             if match is None:
                 continue
             year = int(match.group(1))
@@ -544,14 +566,24 @@ def prepare_ideam_job_inputs(idrisi, job):
             raise ValueError(f"Trabajo IDEAM no reconocido: {job.name}")
         start_year, end_year = map(int, match.groups())
         raster_specs = [
-            (job.map_t1, f"ideam_tibu_{start_year}.tif", "annual"),
-            (job.map_t2, f"ideam_tibu_{end_year}.tif", "annual"),
+            (
+                job.map_t1,
+                IDEAM_ANNUAL_FILENAME_PATTERN.format(year=start_year),
+                "annual",
+            ),
+            (
+                job.map_t2,
+                IDEAM_ANNUAL_FILENAME_PATTERN.format(year=end_year),
+                "annual",
+            ),
         ]
         if job.validation_year is not None:
             raster_specs.append(
                 (
                     f"ideam_{job.validation_year}.rst",
-                    f"ideam_tibu_{job.validation_year}.tif",
+                    IDEAM_ANNUAL_FILENAME_PATTERN.format(
+                        year=job.validation_year
+                    ),
                     "annual",
                 )
             )
@@ -603,11 +635,11 @@ def discover_ideam_jobs(experiment_label=None, period_filter="all"):
         validation_year = end_year + (end_year - start_year)
         source_paths = {}
         for year in (start_year, end_year, validation_year):
-            path = IDEAM_DIR / f"ideam_tibu_{year}.tif"
+            path = IDEAM_DIR / IDEAM_ANNUAL_FILENAME_PATTERN.format(year=year)
             if path.is_file():
                 source_paths[year] = path
         missing_paths = [
-            IDEAM_DIR / f"ideam_tibu_{year}.tif"
+            IDEAM_DIR / IDEAM_ANNUAL_FILENAME_PATTERN.format(year=year)
             for year in (start_year, end_year)
             if year not in source_paths
         ]

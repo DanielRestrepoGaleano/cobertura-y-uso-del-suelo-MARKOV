@@ -34,9 +34,12 @@ generado solo porque aparezca en documentación antigua.
 - `summarize_calibration.py`: agregado de informes completos y generación del
   informe HTML/SVG/CSV offline.
 - `case_config.py` y `configs/tibu_case.json`: configuración del caso (rutas,
-  clases, mapeo, pesos MCE). `--case-config` controla rutas, etiquetas y mapeo;
-  los nombres de archivo, la lógica IDEAM, los drivers y el reporte aún tienen
-  supuestos de Tibú/binario que se extraen por fases.
+  patrones de archivo, clases, mapeo, pesos MCE). `--case-config` controla
+  rutas, `file_patterns` (MapBiomas/IDEAM anual y cambio), etiquetas, mapeo y
+  pesos/drivers MCE. `mce_suitability.py` usa `driver_types` de `weights.json`
+  para `distance`/`edge`/`slope`. Siguen pendientes: lógica IDEAM legado,
+  adaptadores de otras fuentes, idoneidad para N clases, automatización de
+  drivers y reporte con etiquetas configurables.
 - `config/forest_no_forest.csv`: correspondencia aprobada de clases MapBiomas
   para el análisis binario actual.
 - `README.md`: instrucciones de usuario, ejemplos ejecutables y resultados

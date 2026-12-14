@@ -1,9 +1,10 @@
 r"""Construye la superficie de idoneidad logística para un trabajo CA-MARKOV.
 
 La idoneidad se calcula con la regresión logística de ``mce_weights.py``:
-probabilidad de pérdida de bosque a partir de vías, urbanos, ríos, borde
-forestal y pendiente. Se escribe una imagen por clase (bosque = 1 - p,
-no bosque = p) y un grupo ``.rgf`` para CA_MARKOV.
+probabilidad de pérdida de bosque a partir de los drivers declarados en
+``weights.json`` (vías, urbanos, ríos, borde forestal y pendiente en el caso
+Tibú). Se escribe una imagen por clase (bosque = 1 - p, no bosque = p) y un
+grupo ``.rgf`` para CA_MARKOV.
 
 La probabilidad se entrena con MapBiomas 2014->2019 y se mantiene fija para
 ambas fuentes; solo cambia la distancia al borde según el mapa inicial de cada
@@ -80,6 +81,9 @@ def _proximity(distance_pixels, maximum_distance):
 
 
 def _proximity_executable():
+    configured = os.environ.get("GDAL_PROXIMITY")
+    if configured:
+        return configured
     executable = shutil.which("gdal_proximity")
     if executable:
         return executable
@@ -104,10 +108,6 @@ def _forest_edge(t1):
 
 
 def _edge_distance(job, t1, profile, driver_dir, work_dir):
-    path = Path(job.map_t1).name
-    if job.name.startswith("mapbiomas_") and "2014" in path:
-        return _read(Path(driver_dir) / "edge_2014_dist.tif")
-
     edge_path = Path(work_dir) / "mce_edge.tif"
     distance_path = Path(work_dir) / "mce_edge_dist.tif"
     _write_uint8(edge_path, _forest_edge(t1), profile)
@@ -130,15 +130,68 @@ def _edge_distance(job, t1, profile, driver_dir, work_dir):
 def build_features(job, t1, profile, weights, driver_dir, work_dir):
     driver_dir = Path(driver_dir)
     maxima = weights["max_distance_m"]
+    drivers = weights["drivers"]
+    driver_types = weights.get("driver_types")
+    if not isinstance(driver_types, dict):
+        driver_types = {
+            name: (
+                "slope"
+                if name == "slope"
+                else "edge"
+                if name == "edge_2014"
+                else "distance"
+            )
+            for name in drivers
+        }
+
+    edge_driver = weights.get("edge_driver") or next(
+        (
+            name
+            for name in drivers
+            if driver_types.get(name) == "edge"
+        ),
+        None,
+    )
+    edge_distance = None
+    if edge_driver is not None:
+        edge_distance = _edge_distance(
+            job,
+            t1,
+            profile,
+            driver_dir,
+            work_dir,
+        )
+
+    slope_file = weights.get("slope_file", "slope.tif")
     columns = []
-    for name in ("roads", "urban", "hydro"):
-        distance = _read(driver_dir / f"{name}_dist.tif")
-        columns.append(_proximity(distance, maxima[name]))
-    edge_distance = _edge_distance(job, t1, profile, driver_dir, work_dir)
-    columns.append(_proximity(edge_distance, maxima["edge_2014"]))
-    slope = _read(driver_dir / "slope.tif").astype(np.float32)
-    slope[slope < 0] = 0.0
-    columns.append(slope)
+    for name in drivers:
+        kind = driver_types.get(name, "distance")
+        if kind == "slope":
+            slope = _read(driver_dir / slope_file).astype(np.float32)
+            slope[slope < 0] = 0.0
+            columns.append(slope)
+        elif kind == "edge":
+            if edge_distance is None:
+                raise ValueError(
+                    f"El driver de borde {name} no tiene distancia calculada."
+                )
+            maximum = maxima.get(name) or maxima.get("edge_2014")
+            if maximum is None:
+                raise ValueError(
+                    f"Falta max_distance_m para el driver de borde {name}."
+                )
+            columns.append(_proximity(edge_distance, maximum))
+        elif kind == "distance":
+            if name not in maxima:
+                raise ValueError(
+                    f"Falta max_distance_m para el driver {name}."
+                )
+            distance = _read(driver_dir / f"{name}_dist.tif")
+            columns.append(_proximity(distance, maxima[name]))
+        else:
+            raise ValueError(
+                f"Tipo de driver desconocido para {name}: {kind}."
+            )
     return np.stack(columns, axis=-1)
 
 
@@ -218,11 +271,8 @@ def build_suitability_group(
         "source": "MapBiomas 2014->2019",
         "forest_mean": float(forest.mean()),
         "nonforest_mean": float(nonforest.mean()),
-        "edge_method": (
-            "precomputed edge_2014_dist"
-            if job.name.startswith("mapbiomas_")
-            else "computed from job t1"
-        ),
+        "edge_method": "computed from job t1",
+        "training_source": weights.get("derived_from"),
         "notes": (
             "Suitability fija entrenada con MapBiomas; el borde se recalcula "
             "para el mapa inicial de cada fuente."

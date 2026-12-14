@@ -29,5 +29,10 @@
     "mce_drivers": "datos/processed/recortes_tibu/mce/drivers"
   },
   "class_mapping": "config/forest_no_forest.csv",
+  "file_patterns": {
+    "mapbiomas": "mapbiomas_tibu_{year}.tif",
+    "ideam_annual": "ideam_tibu_{year}.tif",
+    "ideam_change": "ideam_tibu_change_2017_2018.tif"
+  },
   "validation_year": 2024
 }

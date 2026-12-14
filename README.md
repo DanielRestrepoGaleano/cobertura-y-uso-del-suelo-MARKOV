@@ -82,6 +82,9 @@ La configuración actual controla:
   procesados y raíz de trabajo.
 - `class_mapping` (se usa si no se pasa `--mapbiomas-class-map`).
 - Clases: código, etiqueta y color; las etiquetas se pasan a la validación.
+- `file_patterns`: patrón de nombres para MapBiomas anual, IDEAM anual e IDEAM
+  de cambio. Los patrones anuales deben incluir `{year}`; por defecto reproducen
+  los nombres de Tibú.
 - `validation_year` (informativo por ahora).
 - Rutas de pesos y drivers MCE, si no se pasan `--mce-weights`/`--mce-drivers`.
 
@@ -96,11 +99,19 @@ archivo de configuración. Ejemplo actual: `configs/tibu_case.json` usa
   --run-label ejemplo_caso
 ```
 
-**Estado de la extracción:** esta es la primera fase. El caso ya controla rutas,
-mapeo y etiquetas; siguen pendientes de generalizar los nombres de archivo, la
-lógica IDEAM, la idoneidad para N clases, los drivers y el reporte. No cambies
-las clases a más de dos todavía: `--mce`, el reporte y parte de la validación
-mantienen supuestos binarios. La meta es quitar esos supuestos sin romper Tibú.
+**Estado de la extracción:** el caso controla rutas, patrones de nombres,
+mapeo, etiquetas y pesos/drivers MCE. Siguen pendientes: la lógica IDEAM
+legado (2013/2018/2023), adaptadores de otras fuentes, idoneidad para N clases,
+la automatización de drivers y el reporte con etiquetas configurables. No
+cambies las clases a más de dos todavía: `--mce`, el reporte y parte de la
+validación mantienen supuestos binarios. La meta es quitar esos supuestos sin
+romper Tibú.
+
+En `weights.json`, `driver_types` permite declarar si cada driver es
+`distance`, `edge` o `slope`; `mce_suitability.py` ya no busca nombres fijos de
+vías/urbanos/ríos. El script `mce_weights.py` sigue siendo la calibración
+específica de Tibú; para otro caso se puede aportar un `weights.json` propio o
+generalizar después ese entrenamiento.
 
 ### MapBiomas Colombia, Colección 3
 
