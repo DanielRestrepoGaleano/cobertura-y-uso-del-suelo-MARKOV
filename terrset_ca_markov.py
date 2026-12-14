@@ -10,6 +10,8 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
+from case_config import load_case_config
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "datos"
 PROCESSED_DIR = DATA_DIR / "processed" / "recortes_tibu"
@@ -29,6 +31,26 @@ BACKGROUND_OPTION = 1
 CA_ITERATIONS = 10
 CA_FILTER_TYPE = 1
 NODATA_VALUE = 255
+
+
+def apply_case_config(case_config):
+    """Aplica rutas del caso a los globals históricos del flujo tibu.
+
+    Es un puente de la fase de extracción: el caso ya controla directorios,
+    mapeo y etiquetas; los nombres de archivo y la lógica IDEAM aún se
+    generalizan en las siguientes fases.
+    """
+    global DATA_DIR, INPUT_DIR, PROCESSED_DIR
+    global MAPBIOMAS_DIR, MAPBIOMAS_HISTORICAL_DIR, MAPBIOMAS_ANNUAL_DIR
+    global IDEAM_DIR
+
+    INPUT_DIR = case_config.paths["input"]
+    DATA_DIR = INPUT_DIR.parent
+    PROCESSED_DIR = case_config.paths["processed"]
+    MAPBIOMAS_DIR = case_config.paths["mapbiomas"]
+    MAPBIOMAS_HISTORICAL_DIR = case_config.paths["mapbiomas_historical"]
+    MAPBIOMAS_ANNUAL_DIR = case_config.paths["mapbiomas_annual"]
+    IDEAM_DIR = case_config.paths["ideam"]
 
 
 @dataclass(frozen=True)
@@ -1057,7 +1079,7 @@ def _add_experiment_metadata(report_dir, manifest):
     )
 
 
-def validate_mapbiomas_job(job, manifest):
+def validate_mapbiomas_job(job, manifest, class_labels=None):
     if job.validation_year is None:
         return
     from validate_landcover import validate_maps
@@ -1066,7 +1088,7 @@ def validate_mapbiomas_job(job, manifest):
     prediction_path = job.work_dir / f"proyeccion_{job.name}.rst"
     baseline_path = (job.work_dir / job.map_t2).with_suffix(".rst")
     reports_dir = job.work_dir / "validation"
-    class_labels = {1: "Bosque", 2: "No bosque"}
+    class_labels = class_labels or {1: "Bosque", 2: "No bosque"}
 
     projection_report_dir = reports_dir / "projection_vs_observed"
     validate_maps(
@@ -1091,7 +1113,7 @@ def validate_mapbiomas_job(job, manifest):
     _add_experiment_metadata(persistence_report_dir, manifest)
 
 
-def validate_ideam_job(job, manifest):
+def validate_ideam_job(job, manifest, class_labels=None):
     if job.validation_year is None:
         return
     from validate_landcover import validate_maps
@@ -1100,7 +1122,7 @@ def validate_ideam_job(job, manifest):
     prediction_path = job.work_dir / f"proyeccion_{job.name}.rst"
     baseline_path = (job.work_dir / job.map_t2).with_suffix(".rst")
     reports_dir = job.work_dir / "validation"
-    class_labels = {1: "Bosque", 2: "No bosque"}
+    class_labels = class_labels or {1: "Bosque", 2: "No bosque"}
 
     projection_report_dir = reports_dir / "projection_vs_observed"
     validate_maps(
@@ -1259,8 +1281,17 @@ def positive_integer(value):
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
-            "Procesa los recortes MapBiomas e IDEAM de Tibú con TerrSet."
+            "Procesa un caso de cobertura con TerrSet MARKOV/CA_MARKOV."
         )
+    )
+    parser.add_argument(
+        "--case-config",
+        type=Path,
+        default=PROJECT_ROOT / "configs" / "tibu_case.json",
+        help=(
+            "Configuración del caso (rutas, clases y mapeo); por defecto "
+            "configs/tibu_case.json."
+        ),
     )
     parser.add_argument(
         "--source",
@@ -1355,6 +1386,19 @@ def parse_args():
 
 def main():
     args = parse_args()
+    try:
+        case_config = (
+            load_case_config(args.case_config) if args.case_config else None
+        )
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"No se pudo cargar la configuración del caso: {exc}"
+        ) from exc
+    if case_config is not None:
+        apply_case_config(case_config)
+    class_mapping = args.mapbiomas_class_map
+    if class_mapping is None and case_config is not None:
+        class_mapping = case_config.class_mapping
     if args.revalidate_existing:
         if args.run_label is None:
             raise SystemExit(
@@ -1395,7 +1439,7 @@ def main():
     jobs = discover_jobs(
         args.source,
         period_filter=args.period,
-        mapbiomas_class_map=args.mapbiomas_class_map,
+        mapbiomas_class_map=class_mapping,
         experiment_label=args.run_label,
     )
     if not jobs:
@@ -1421,8 +1465,9 @@ def main():
         f"filtro CA_MARKOV={model_parameters.ca_filter_type}"
     )
     print(
-        "Se procesarán los recortes completos de Tibú. En los intervalos IDEAM "
-        "legado, 2018 se deriva del mapa de cambio 2017-2018 mediante RECLASS."
+        f"Se procesarán los recortes completos de "
+        f"{case_config.study_area if case_config else 'Tibú'}. En los intervalos "
+        "IDEAM legado, 2018 se deriva del mapa de cambio 2017-2018 mediante RECLASS."
     )
 
     idrisi = win32com.client.Dispatch("IDRISI32.IdrisiAPIServer")
@@ -1430,7 +1475,7 @@ def main():
         manifest = write_experiment_manifest(
             job,
             model_parameters,
-            args.mapbiomas_class_map,
+            class_mapping,
             args.run_label,
         )
         if job.name.startswith("ideam_"):
@@ -1440,10 +1485,15 @@ def main():
             from mce_suitability import build_suitability_group
 
             options = {}
-            if args.mce_weights is not None:
-                options["weights_path"] = args.mce_weights
-            if args.mce_drivers is not None:
-                options["driver_dir"] = args.mce_drivers
+            weights_path = args.mce_weights
+            driver_dir = args.mce_drivers
+            if case_config is not None:
+                weights_path = weights_path or case_config.paths.get("mce_weights")
+                driver_dir = driver_dir or case_config.paths.get("mce_drivers")
+            if weights_path is not None:
+                options["weights_path"] = weights_path
+            if driver_dir is not None:
+                options["driver_dir"] = driver_dir
             suitability_group = build_suitability_group(
                 idrisi,
                 job,
@@ -1457,7 +1507,7 @@ def main():
             suitability_group=suitability_group,
         )
         if (
-            args.mapbiomas_class_map
+            class_mapping
             and job.name.startswith("mapbiomas_")
             and job.validation_year is not None
         ):
@@ -1466,12 +1516,20 @@ def main():
                 job,
                 job.validation_year,
             )
-            validate_mapbiomas_job(job, manifest)
+            validate_mapbiomas_job(
+                job,
+                manifest,
+                class_labels=case_config.class_labels if case_config else None,
+            )
         if (
             job.name.startswith("ideam_")
             and job.validation_year is not None
         ):
-            validate_ideam_job(job, manifest)
+            validate_ideam_job(
+                job,
+                manifest,
+                class_labels=case_config.class_labels if case_config else None,
+            )
 
 
 if __name__ == "__main__":

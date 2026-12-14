@@ -1,0 +1,33 @@
+{
+  "name": "tibu",
+  "study_area": "Tibú",
+  "base_dir": "..",
+  "source_products": [
+    "MapBiomas Colombia Colección 3.0",
+    "IDEAM-SMByC"
+  ],
+  "classes": [
+    {
+      "code": 1,
+      "label": "Bosque",
+      "color": "#2e7d32"
+    },
+    {
+      "code": 2,
+      "label": "No bosque",
+      "color": "#d6c4a8"
+    }
+  ],
+  "paths": {
+    "input": "datos/input",
+    "mapbiomas": "datos/input/mapbiomas",
+    "mapbiomas_historical": "datos/input/mapbiomas_historical",
+    "mapbiomas_annual": "datos/input/mapbiomas_2014_2024",
+    "ideam": "datos/input/ideam",
+    "processed": "datos/processed/recortes_tibu",
+    "mce_weights": "datos/processed/recortes_tibu/mce/weights.json",
+    "mce_drivers": "datos/processed/recortes_tibu/mce/drivers"
+  },
+  "class_mapping": "config/forest_no_forest.csv",
+  "validation_year": 2024
+}

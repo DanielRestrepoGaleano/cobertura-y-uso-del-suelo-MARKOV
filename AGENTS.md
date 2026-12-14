@@ -10,6 +10,10 @@ generado solo porque aparezca en documentación antigua.
 - El proyecto prepara y valida mapas de cobertura forestal/no forestal para el
   municipio de Tibú, Colombia, y coordina los módulos originales de TerrSet por
   medio de su API COM de Windows.
+- Evolución decidida: convertir el flujo en una herramienta replicable para
+  cualquier área y esquema de clases; Tibú es el caso de estudio y la regresión
+  de referencia. Por ahora las clases siguen siendo binarias; no rompas los
+  resultados de Tibú al generalizar.
 - `terrset_ca_markov.py` invoca `GEOTIFF`, `RECLASS`, `MARKOV` y `CA_MARKOV`.
   No reemplaces ni reimplementes MARKOV/CA_MARKOV en Python salvo petición
   explícita.
@@ -29,6 +33,10 @@ generado solo porque aparezca en documentación antigua.
   exactitud, métricas por clase, FoM y mapas de desacuerdo/pares.
 - `summarize_calibration.py`: agregado de informes completos y generación del
   informe HTML/SVG/CSV offline.
+- `case_config.py` y `configs/tibu_case.json`: configuración del caso (rutas,
+  clases, mapeo, pesos MCE). `--case-config` controla rutas, etiquetas y mapeo;
+  los nombres de archivo, la lógica IDEAM, los drivers y el reporte aún tienen
+  supuestos de Tibú/binario que se extraen por fases.
 - `config/forest_no_forest.csv`: correspondencia aprobada de clases MapBiomas
   para el análisis binario actual.
 - `README.md`: instrucciones de usuario, ejemplos ejecutables y resultados

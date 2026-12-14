@@ -70,6 +70,38 @@ Consulta los argumentos disponibles sin iniciar TerrSet:
 .\.venv\Scripts\python.exe terrset_ca_markov.py --help
 ```
 
+### Configuración de caso (`--case-config`)
+
+La opción `--case-config` carga la definición del caso. El valor por defecto es
+`configs/tibu_case.json`; Tibú queda como caso de referencia, no como única
+configuración.
+
+La configuración actual controla:
+
+- Rutas de entrada, MapBiomas, MapBiomas histórico, serie anual, IDEAM,
+  procesados y raíz de trabajo.
+- `class_mapping` (se usa si no se pasa `--mapbiomas-class-map`).
+- Clases: código, etiqueta y color; las etiquetas se pasan a la validación.
+- `validation_year` (informativo por ahora).
+- Rutas de pesos y drivers MCE, si no se pasan `--mce-weights`/`--mce-drivers`.
+
+Las rutas relativas se resuelven contra `base_dir`, que a su vez es relativo al
+archivo de configuración. Ejemplo actual: `configs/tibu_case.json` usa
+`base_dir: ".."` y rutas `datos/...` desde la raíz del repositorio.
+
+```powershell
+.\.venv\Scripts\python.exe terrset_ca_markov.py `
+  --case-config "configs\tibu_case.json" `
+  --period 2014_2019 `
+  --run-label ejemplo_caso
+```
+
+**Estado de la extracción:** esta es la primera fase. El caso ya controla rutas,
+mapeo y etiquetas; siguen pendientes de generalizar los nombres de archivo, la
+lógica IDEAM, la idoneidad para N clases, los drivers y el reporte. No cambies
+las clases a más de dos todavía: `--mce`, el reporte y parte de la validación
+mantienen supuestos binarios. La meta es quitar esos supuestos sin romper Tibú.
+
 ### MapBiomas Colombia, Colección 3
 
 Coloca los GeoTIFF recortados en `datos\input\mapbiomas`:
