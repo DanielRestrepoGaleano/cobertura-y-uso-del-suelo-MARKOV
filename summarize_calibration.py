@@ -531,14 +531,18 @@ def _draw_bar_chart(results, title, value_key, maximum, legend, height_per_row=6
     row_height = chart_height / len(results)
     for index, result in enumerate(results):
         y = top + index * row_height
-        label = (
-            f"{result['source']} | {result['run_label']} | "
-            f"{result['interval']} → "
-            f"{result['validation_year']} ({result['evaluation_role']})"
+        label_line_1 = f"{result['source']} | {result['run_label']}"
+        label_line_2 = (
+            f"{result['interval']} → {result['validation_year']} "
+            f"({result['evaluation_role']})"
         )
         svg.append(
-            f'<text class="label" x="{left-12}" y="{y+row_height/2+4:.1f}" '
-            f'text-anchor="end">{_svg_text(label)}</text>'
+            f'<text class="label" x="{left-12}" y="{y+row_height/2-4:.1f}" '
+            f'text-anchor="end">{_svg_text(label_line_1)}</text>'
+        )
+        svg.append(
+            f'<text class="label" x="{left-12}" y="{y+row_height/2+12:.1f}" '
+            f'text-anchor="end">{_svg_text(label_line_2)}</text>'
         )
         for series_index, series_name in enumerate(legend):
             value = result[value_key[series_index]]
@@ -555,39 +559,6 @@ def _draw_bar_chart(results, title, value_key, maximum, legend, height_per_row=6
             svg.append(
                 f'<text class="value" x="{text_x:.1f}" y="{bar_y+12:.1f}">'
                 f'{series_name}: {value:.2f}%</text>'
-            )
-
-    primary_values = [result[value_key[0]] for result in results]
-    if (
-        len(primary_values) >= 2
-        and all(value is not None for value in primary_values)
-    ):
-        count = len(primary_values)
-        mean_x = (count - 1) / 2
-        mean_y = sum(primary_values) / count
-        denominator = sum((index - mean_x) ** 2 for index in range(count))
-        if denominator:
-            slope = sum(
-                (index - mean_x) * (value - mean_y)
-                for index, value in enumerate(primary_values)
-            ) / denominator
-            intercept = mean_y - slope * mean_x
-            points = []
-            for index in range(count):
-                value = max(
-                    0.0,
-                    min(float(maximum), intercept + slope * index),
-                )
-                x = left + plot_width * value / maximum
-                y = top + (index + 0.5) * row_height + 15.5
-                points.append(f"{x:.1f},{y:.1f}")
-            svg.append(
-                f'<polyline points="{" ".join(points)}" fill="none" '
-                'stroke="#c0392b" stroke-width="2" stroke-dasharray="6 4"/>'
-            )
-            svg.append(
-                f'<text class="tick" x="{width-right}" y="{top-12}" '
-                'text-anchor="end" fill="#c0392b">tendencia lineal</text>'
             )
 
     svg.append("</svg>")
@@ -716,8 +687,8 @@ details{{margin:1rem 0}}summary{{cursor:pointer;font-weight:bold;color:#1f4e78}}
 general que mantener el mapa inicial. FoM mide el acuerdo en los cambios, no es
 un porcentaje de error. Use los períodos de calibración para elegir parámetros;
 no seleccione parámetros con el holdout de 2024 (o el de 2023 en el legado).
-La línea punteada es una tendencia descriptiva sobre el orden de las filas, no un
-ajuste del modelo.</p>
+El orden de las filas es el de las corridas; no es una serie temporal y por eso
+no se dibuja una tendencia lineal.</p>
 <h2>Exactitud general</h2><div class="chart">{accuracy_svg}</div>
 <h2>Detección de cambios</h2><div class="chart">{fom_svg}</div>
 <h2>Métricas y parámetros</h2>
