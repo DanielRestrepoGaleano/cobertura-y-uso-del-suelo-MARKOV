@@ -127,7 +127,7 @@ def _edge_distance(job, t1, profile, driver_dir, work_dir):
     return _read(distance_path)
 
 
-def build_features(job, t1, profile, weights, driver_dir, work_dir):
+def build_features(job, edge_state, profile, weights, driver_dir, work_dir):
     driver_dir = Path(driver_dir)
     maxima = weights["max_distance_m"]
     drivers = weights["drivers"]
@@ -156,7 +156,7 @@ def build_features(job, t1, profile, weights, driver_dir, work_dir):
     if edge_driver is not None:
         edge_distance = _edge_distance(
             job,
-            t1,
+            edge_state,
             profile,
             driver_dir,
             work_dir,
@@ -242,14 +242,14 @@ def build_suitability_group(
     driver_dir=DEFAULT_DRIVERS,
 ):
     weights = load_weights(weights_path)
-    t1_path = Path(job.work_dir) / job.map_t1
-    with rasterio.open(t1_path) as dataset:
-        t1 = dataset.read(1)
+    edge_state_path = Path(job.work_dir) / job.map_t2
+    with rasterio.open(edge_state_path) as dataset:
+        edge_state = dataset.read(1)
         profile = dataset.profile.copy()
 
     features = build_features(
         job,
-        t1,
+        edge_state,
         profile,
         weights,
         driver_dir,
@@ -271,11 +271,11 @@ def build_suitability_group(
         "source": "MapBiomas 2014->2019",
         "forest_mean": float(forest.mean()),
         "nonforest_mean": float(nonforest.mean()),
-        "edge_method": "computed from job t1",
+        "edge_method": "computed from job t2 (projection start)",
         "training_source": weights.get("derived_from"),
         "notes": (
             "Suitability fija entrenada con MapBiomas; el borde se recalcula "
-            "para el mapa inicial de cada fuente."
+            "para el mapa de inicio de la proyección (t2) de cada fuente."
         ),
     }
     (Path(job.work_dir) / "mce_suitability.json").write_text(

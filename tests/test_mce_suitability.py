@@ -13,6 +13,7 @@ from mce_suitability import (
     _proximity,
     _write_uint8,
     build_features,
+    build_suitability_group,
     probability,
 )
 
@@ -127,6 +128,60 @@ class SuitabilityTests(unittest.TestCase):
             self.assertAlmostEqual(float(features[0, 0, 0]), 255.0, places=3)
             self.assertAlmostEqual(float(features[0, 0, 1]), 255.0, places=3)
             self.assertAlmostEqual(float(features[0, 0, 2]), 10.0, places=3)
+
+    def test_suitability_uses_projection_start_state_for_forest_edge(self):
+        with TemporaryDirectory() as temporary_directory:
+            work_dir = Path(temporary_directory)
+            transform = from_origin(1_000, 2_000, 30, 30)
+            states = {
+                "t1.tif": np.ones((4, 4), dtype=np.uint8),
+                "t2.tif": np.full((4, 4), 2, dtype=np.uint8),
+            }
+            for name, values in states.items():
+                with rasterio.open(
+                    work_dir / name,
+                    "w",
+                    driver="GTiff",
+                    height=4,
+                    width=4,
+                    count=1,
+                    dtype="uint8",
+                    crs="EPSG:3116",
+                    transform=transform,
+                ) as dataset:
+                    dataset.write(values, 1)
+            job = SimpleNamespace(
+                work_dir=str(work_dir),
+                map_t1="t1.tif",
+                map_t2="t2.tif",
+            )
+            weights = {
+                "drivers": ["edge"],
+                "source": "test",
+            }
+
+            with patch(
+                "mce_suitability.load_weights",
+                return_value=weights,
+            ), patch(
+                "mce_suitability.build_features",
+                return_value=np.zeros((4, 4, 1), dtype=np.float32),
+            ) as build_features_mock, patch(
+                "mce_suitability.probability",
+                return_value=np.zeros((4, 4), dtype=np.float32),
+            ), patch(
+                "mce_suitability.import_group",
+                return_value="mce_suitability.rgf",
+            ):
+                build_suitability_group(
+                    None,
+                    job,
+                    weights_path=work_dir / "weights.json",
+                    driver_dir=work_dir,
+                )
+
+            edge_state = build_features_mock.call_args.args[1]
+            np.testing.assert_array_equal(edge_state, states["t2.tif"])
 
 
 if __name__ == "__main__":

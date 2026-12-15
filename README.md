@@ -505,29 +505,31 @@ La serie IDEAM mezcla versiones del producto (2014 es `V6`; 2019 y 2024 son
 
 ### Idoneidad logística (MCE) 2014–2019 → 2024
 
-Corrida del 11 de diciembre de 2026 con etiqueta `anual_2014_2024_mce`,
-`--proportional-error 0` y `--mce`. La idoneidad es la probabilidad logística de
-pérdida entrenada con MapBiomas 2014→2019 sobre cinco drivers (vías, urbanos,
-ríos, borde forestal 2014 y pendiente Copernicus); se escribe
-`bosque = 1 − p` y `no bosque = p`. Los pesos se mantienen fijos para ambas
-fuentes; solo el borde se recalcula con el mapa inicial de cada una.
+Corrida del 15 de diciembre de 2026 con etiqueta
+`anual_2014_2024_mce_edge2019`, `--proportional-error 0` y `--mce`. La idoneidad
+es la probabilidad logística de pérdida entrenada con MapBiomas 2014→2019 sobre
+cinco drivers (vías, urbanos, ríos, borde forestal 2014 y pendiente Copernicus);
+se escribe `bosque = 1 − p` y `no bosque = p`. Los pesos se mantienen fijos para
+ambas fuentes; el borde se recalcula ahora con el **mapa de inicio de la
+proyección (t2 = 2019)**, no con el de calibración (t1 = 2014). La corrida
+anterior `anual_2014_2024_mce` se conserva como legado.
 
 | Fuente | Configuración | Modelo | Persistencia | Δ (pp) | Q | A | FoM | F1 bosque | F1 no bosque |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | MapBiomas | Sin idoneidad (`anual_2014_2024_b`) | 80.51 % | 84.80 % | −4.30 | 0.21 % | 19.29 % | 5.00 % | 79.40 % | 81.51 % |
-| MapBiomas | Logística (`anual_2014_2024_mce`) | 78.47 % | 84.80 % | −6.33 | 0.21 % | 21.32 % | **11.76 %** | 77.24 % | 79.57 % |
+| MapBiomas | Logística (`anual_2014_2024_mce_edge2019`) | 79.01 % | 84.80 % | −1.50 | 0.21 % | 20.78 % | **13.01 %** | 77.81 % | 80.08 % |
 | IDEAM | Sin idoneidad (`anual_2014_2024_b`) | 85.01 % | 84.59 % | +0.42 | 8.98 % | 6.01 % | 7.20 % | 82.32 % | 86.99 % |
-| IDEAM | Logística (`anual_2014_2024_mce`) | 78.50 % | 84.59 % | −6.09 | 8.99 % | 12.51 % | **17.35 %** | 74.65 % | 81.34 % |
+| IDEAM | Logística (`anual_2014_2024_mce_edge2019`) | 79.41 % | 84.59 % | −5.60 | 8.99 % | 11.60 % | **18.51 %** | 75.72 % | 82.13 % |
 
 La idoneidad **sí restaura las transiciones brutas**: MapBiomas pasa de 187.640
 pérdidas/0 ganancias a 272.310/84.670; IDEAM pasa de 55.596/685 a
-250.841/196.112. La observación 2019→2024 es 321.485/127.724 en MapBiomas y
+242.503/187.573. La observación 2019→2024 es 321.485/127.724 en MapBiomas y
 388.097/67.546 en IDEAM. El CA deja de ser un asignador neto.
 
-El costo es un intercambio: **la FoM sube** (MapBiomas 5,00→11,76; IDEAM
-7,20→17,35), pero **la exactitud global y la F1 bajan** y **A empeora**, porque
-el modelo ahora predice cambios que antes no predecía y genera más falsas
-alarmas. **Q no cambia** (MapBiomas 0,21 %; IDEAM 8,99 %): la cantidad la fija
+El costo es un intercambio: **la FoM sube** (MapBiomas 5,00→13,01; IDEAM
+7,20→18,51), pero **la exactitud global y la F1 bajan** y **A empeora** frente a
+la línea base, porque el modelo ahora predice cambios que antes no predecía y
+genera más falsas alarmas. **Q no cambia** (MapBiomas 0,21 %; IDEAM 8,99 %): la cantidad la fija
 MARKOV. En IDEAM, Q sigue alto porque la matriz 2014→2019 subestima la pérdida
 neta observada 2019→2024; la idoneidad no puede corregir esa demanda. Por eso la
 MCE debe presentarse como una configuración de **detección de cambios**, no como
@@ -542,7 +544,7 @@ Reproducción:
   --period 2014_2019 `
   --mapbiomas-class-map "config\forest_no_forest.csv" `
   --proportional-error 0 `
-  --run-label anual_2014_2024_mce `
+  --run-label anual_2014_2024_mce_edge2019 `
   --mce
 ```
 
@@ -633,8 +635,10 @@ validación 2018/2023) y no se reutilizaron los pesos de 2014–2019.
 - Probar 5, 10 y 15 iteraciones CA en 2013–2018 dio las mismas métricas (FoM
   12,07); las iteraciones no están mejorando el resultado con esta
   configuración.
-- El FoM 2024 de Tibú (11,76 % con MCE) cae dentro del rango histórico
-  observado (7,93–12,07 %): no es un caso anómalo.
+- El FoM 2024 de Tibú (13,01 % con la corrida corregida
+  `anual_2014_2024_mce_edge2019`) queda ligeramente por encima del rango
+  histórico observado (7,93–12,07 %); no cambia la conclusión de que el modelo
+  tiene habilidad espacial limitada.
 - En todos los períodos el modelo queda por debajo de la persistencia en
   exactitud; el MCE sube FoM y baja exactitud/F1/A.
 

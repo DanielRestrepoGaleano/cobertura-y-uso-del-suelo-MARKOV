@@ -129,16 +129,21 @@ actualiza sus pruebas y documentación relacionada.
   270 pérdidas y 110 ganancias, cerca de las 267/111 esperadas: la idoneidad es
   la pieza que falta para el “dónde”. Ya existe `--mce` con una superficie
   logística (pesos en `mce/weights.json`, cinco drivers incluida pendiente
-  Copernicus). Resultado `anual_2014_2024_mce`: la FoM sube (MapBiomas 5.00→11.76;
-  IDEAM 7.20→17.35) y aparecen ganancias, pero la exactitud global, F1 y A
-  empeoran; Q no cambia porque la demanda la fija MARKOV. En IDEAM Q sigue alto
+  Copernicus). El borde de la superficie se recalcula con el mapa de inicio de
+  la proyección (`job.map_t2`, p. ej. 2019), no con el de calibración; la corrida
+  `anual_2014_2024_mce_edge2019` reemplaza a la anterior `anual_2014_2024_mce`.
+  Resultado: la FoM sube (MapBiomas 5.00→13.01; IDEAM 7.20→18.51) y aparecen
+  ganancias, pero la exactitud global, F1 y A empeoran; Q no cambia porque la
+  demanda la fija MARKOV. En IDEAM Q sigue alto
   porque la matriz 2014→2019 subestima la pérdida neta 2019→2024. Presenta
   **línea base y MCE como configuraciones con intercambio**, no como que MCE sea
   superior; no elijas con 2024. `--mce` requiere `--run-label` y alinea el `.rdc`
   de idoneidad con el t2; no reutilices carpetas parciales.
 - Calibración histórica MapBiomas (Tibú, PE=0): 2008–2013→2018 FoM base 1.91 /
   MCE 7.93; 2013–2018→2023 base 5.43 / MCE 12.07. Probar 5, 10 y 15 iteraciones
-  CA en 2013–2018 dio las mismas métricas. El 2024 MCE (11.76) cae en ese rango.
+  CA en 2013–2018 dio las mismas métricas. El 2024 MCE corregido (13.01) queda
+  ligeramente por encima de ese rango; no cambia la conclusión de habilidad
+  espacial limitada.
   Quindío es solo caso de verificación, no zona de estudio; la sensibilidad
   9=bosque vs 9=no bosque cambia FoM 0.69→0.57; no elijas el mapeo por Quindío.
 - Describe resultados como concordancia con productos MapBiomas/IDEAM, no como
