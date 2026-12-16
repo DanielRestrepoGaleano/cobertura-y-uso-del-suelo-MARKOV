@@ -1,19 +1,24 @@
-# TerrSet MARKOV / CA_MARKOV: recortes de Tibú
+# TerrSet MARKOV / CA_MARKOV: flujo replicable de cambios de cobertura (caso Tibú)
 
 Este proyecto coordina los módulos originales `GEOTIFF`, `RECLASS`, `MARKOV` y
 `CA_MARKOV` de TerrSet desde Python en Windows mediante la API COM. Python
-prepara los mapas MapBiomas y ejecuta TerrSet para las reclasificaciones y el
-modelado; no reimplementa MARKOV ni CA_MARKOV.
+prepara los mapas MapBiomas e IDEAM y ejecuta TerrSet para las reclasificaciones
+y el modelado; no reimplementa MARKOV ni CA_MARKOV.
 
 Los recortes de entrada se guardan por separado en `datos\input\mapbiomas` y
 `datos\input\ideam`. El flujo procesa la extensión completa de los recortes y
 deja cada fuente e intervalo en su propia carpeta bajo
 `datos\processed\recortes_tibu`.
 
-> **Valida las leyendas antes de usar resultados científicos.** Los seis
-> recortes disponibles comparten tamaño (2211 × 3286), resolución (30 m),
-> extensión y CRS EPSG:3116. El mapa IDEAM 2018 se deriva del producto de
-> cambio 2017–2018 con `RECLASS`; el mapa original de cambio se conserva.
+> **Valida las leyendas antes de usar resultados científicos.** Los recortes
+> del caso Tibú comparten tamaño (2211 × 3286), resolución (30 m), extensión y
+> CRS EPSG:3116. El mapa IDEAM 2018 se deriva del producto de cambio 2017–2018
+> con `RECLASS`; el mapa original de cambio se conserva.
+
+Este repositorio versiona el código, las pruebas y la documentación. Los datos
+de entrada, los resultados de TerrSet, las figuras, los archivos de contexto
+local y las notas internas de trabajo no se versionan; están excluidos en
+`.gitignore`.
 
 ## Requisitos
 
@@ -496,19 +501,20 @@ pérdidas y 0 ganancias: confirma que el CA aplica solo el cambio neto. Con una
 idoneidad espacial de prueba (gradiente), la misma corrida produjo 270 pérdidas
 y 110 ganancias (MARKOV esperaba 267/111): la idoneidad es la pieza que falta
 para que el CA asigne transiciones brutas. La tabla anterior es la **línea base
-sin idoneidad**; el siguiente paso es MCE.
+sin idoneidad**; el siguiente paso es la idoneidad logística.
 La comparación de fuentes muestra el contraste Q/A: MapBiomas acierta
 la cantidad (Q 0.21 %) pero localiza mal (A 19.29 %); IDEAM localiza mejor
 (A 6.01 %) pero falla la cantidad (Q 8.98 %). Ambas quedan por debajo de FoM 8 %.
 La serie IDEAM mezcla versiones del producto (2014 es `V6`; 2019 y 2024 son
 `V8`); la comparación debe interpretarse con esa salvedad.
 
-### Idoneidad logística (MCE) 2014–2019 → 2024
+### Idoneidad logística (opción CLI `--mce`) 2014–2019 → 2024
 
 Corrida del 15 de diciembre de 2026 con etiqueta
 `anual_2014_2024_mce_edge2019`, `--proportional-error 0` y `--mce`. La idoneidad
 es la probabilidad logística de pérdida entrenada con MapBiomas 2014→2019 sobre
-cinco drivers (vías, urbanos, ríos, borde forestal 2014 y pendiente Copernicus);
+cinco drivers (vías, urbanos, ríos, borde forestal de entrenamiento 2014 y
+pendiente Copernicus);
 se escribe `bosque = 1 − p` y `no bosque = p`. Los pesos se mantienen fijos para
 ambas fuentes; el borde se recalcula ahora con el **mapa de inicio de la
 proyección (t2 = 2019)**, no con el de calibración (t1 = 2014). La corrida
@@ -517,9 +523,9 @@ anterior `anual_2014_2024_mce` se conserva como legado.
 | Fuente | Configuración | Modelo | Persistencia | Δ (pp) | Q | A | FoM | F1 bosque | F1 no bosque |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | MapBiomas | Sin idoneidad (`anual_2014_2024_b`) | 80.51 % | 84.80 % | −4.30 | 0.21 % | 19.29 % | 5.00 % | 79.40 % | 81.51 % |
-| MapBiomas | Logística (`anual_2014_2024_mce_edge2019`) | 79.01 % | 84.80 % | −1.50 | 0.21 % | 20.78 % | **13.01 %** | 77.81 % | 80.08 % |
+| MapBiomas | Logística (`anual_2014_2024_mce_edge2019`) | 79.01 % | 84.80 % | −5.80 | 0.21 % | 20.78 % | **13.01 %** | 77.81 % | 80.08 % |
 | IDEAM | Sin idoneidad (`anual_2014_2024_b`) | 85.01 % | 84.59 % | +0.42 | 8.98 % | 6.01 % | 7.20 % | 82.32 % | 86.99 % |
-| IDEAM | Logística (`anual_2014_2024_mce_edge2019`) | 79.41 % | 84.59 % | −5.60 | 8.99 % | 11.60 % | **18.51 %** | 75.72 % | 82.13 % |
+| IDEAM | Logística (`anual_2014_2024_mce_edge2019`) | 79.41 % | 84.59 % | −5.18 | 8.99 % | 11.60 % | **18.51 %** | 75.72 % | 82.13 % |
 
 La idoneidad **sí restaura las transiciones brutas**: MapBiomas pasa de 187.640
 pérdidas/0 ganancias a 272.310/84.670; IDEAM pasa de 55.596/685 a
@@ -529,12 +535,15 @@ pérdidas/0 ganancias a 272.310/84.670; IDEAM pasa de 55.596/685 a
 El costo es un intercambio: **la FoM sube** (MapBiomas 5,00→13,01; IDEAM
 7,20→18,51), pero **la exactitud global y la F1 bajan** y **A empeora** frente a
 la línea base, porque el modelo ahora predice cambios que antes no predecía y
-genera más falsas alarmas. **Q no cambia** (MapBiomas 0,21 %; IDEAM 8,99 %): la cantidad la fija
-MARKOV. En IDEAM, Q sigue alto porque la matriz 2014→2019 subestima la pérdida
-neta observada 2019→2024; la idoneidad no puede corregir esa demanda. Por eso la
-MCE debe presentarse como una configuración de **detección de cambios**, no como
-una mejora de exactitud global, y compararse con la línea base sin idoneidad; no
-se elige con 2024.
+genera más falsas alarmas. En estas corridas, Q se mantuvo casi idéntico entre
+configuraciones (MapBiomas 0,21 %; IDEAM 8,99 %), pero no debe presentarse como
+una propiedad general de que MARKOV fije la cantidad: Viana et al. (2023)
+documentan que CA_MARKOV no respeta necesariamente la cantidad de la cadena.
+En IDEAM, Q sigue alto porque la matriz 2014→2019 subestima la pérdida neta
+observada 2019→2024; la idoneidad no puede corregir esa demanda. Por eso la
+idoneidad logística debe presentarse como una configuración de **detección de
+cambios**, no como una mejora de exactitud global, y compararse con la línea
+base sin idoneidad; no se elige con 2024.
 
 Reproducción:
 
@@ -585,14 +594,18 @@ Resultados con holdout 2024, PE=0, 10 iteraciones y filtro 1:
 | Fuente | Configuración | Modelo | Persistencia | Δ (pp) | Q | A | FoM | F1 bosque | F1 no bosque |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | MapBiomas | Línea base | 95.19 % | 95.99 % | −0.80 | 0.12 % | 4.68 % | 0.69 % | 92.29 % | 96.51 % |
-| MapBiomas | MCE | 93.10 % | 95.99 % | −2.89 | 0.06 % | 6.84 % | **9.84 %** | 88.96 % | 94.98 % |
+| MapBiomas | Logística | 93.10 % | 95.99 % | −2.89 | 0.06 % | 6.84 % | **9.84 %** | 88.96 % | 94.98 % |
 | IDEAM | Línea base | 95.71 % | 95.66 % | +0.05 | 0.47 % | 3.82 % | 4.21 % | 92.00 % | 97.07 % |
-| IDEAM | MCE | 95.48 % | 95.66 % | −0.18 | 0.47 % | 4.05 % | **13.37 %** | 91.57 % | 96.92 % |
+| IDEAM | Logística | 95.48 % | 95.66 % | −0.18 | 0.47 % | 4.05 % | **13.37 %** | 91.57 % | 96.92 % |
 
-Píxeles válidos: MapBiomas 2.148.600; IDEAM 2.145.561. El MCE vuelve a
+Píxeles válidos: MapBiomas 2.148.600; IDEAM 2.145.561. La idoneidad logística vuelve a
 intercambiar exactitud/F1 por FoM: aparecen ganancias y pérdidas brutas y sube
 la detección de cambios, pero la exactitud y A no mejoran. Quindío es un caso
 mucho más estable que Tibú, por eso la línea base tiene FoM muy bajo.
+
+Estos resultados de Quindío se conservan como **verificación** de la corrida
+previa a la corrección del borde de 2019; la corrida principal de Tibú ya usa
+el borde de 2019.
 
 Comandos usados:
 
@@ -626,9 +639,9 @@ validación 2018/2023) y no se reutilizaron los pesos de 2014–2019.
 | Período → validación | Configuración | Modelo | Persistencia | Q | A | FoM |
 |---|---|---|---:|---:|---:|---:|
 | 2008–2013 → 2018 | Línea base | 86.01 % | 87.49 % | 6.01 % | 7.97 % | 1.91 % |
-| 2008–2013 → 2018 | MCE | 80.39 % | 87.49 % | 6.01 % | 13.60 % | 7.93 % |
+| 2008–2013 → 2018 | Logística | 80.39 % | 87.49 % | 6.01 % | 13.60 % | 7.93 % |
 | 2013–2018 → 2023 | Línea base | 80.21 % | 84.17 % | 2.01 % | 17.78 % | 5.43 % |
-| 2013–2018 → 2023 | MCE | 78.40 % | 84.17 % | 2.01 % | 19.59 % | 12.07 % |
+| 2013–2018 → 2023 | Logística | 78.40 % | 84.17 % | 2.01 % | 19.59 % | 12.07 % |
 
 - AUC de idoneidad 2008–2013: 0,716 holdout / 0,602 externo; 2013–2018:
   0,683 / 0,554.
@@ -640,7 +653,7 @@ validación 2018/2023) y no se reutilizaron los pesos de 2014–2019.
   histórico observado (7,93–12,07 %); no cambia la conclusión de que el modelo
   tiene habilidad espacial limitada.
 - En todos los períodos el modelo queda por debajo de la persistencia en
-  exactitud; el MCE sube FoM y baja exactitud/F1/A.
+  exactitud; la idoneidad logística sube FoM y baja exactitud/F1/A.
 
 **Sensibilidad de clases en Quindío** (solo como caso de verificación; no es la
 zona de estudio). Se comparó el mapeo actual, con `9` (silvicultura) como no
@@ -658,7 +671,7 @@ la definición principal.
 
 Los informes ahora explican la leyenda en el HTML: qué significa cada color,
 qué es desacuerdo, qué son los pares observado/predicho, qué es la gris de
-NoData y cómo se leen Q, A y FoM. Tibú tiene 19 filas y 95 mapas; Quindío 5
+NoData y cómo se leen Q, A y FoM. Tibú tiene 21 filas y 105 mapas; Quindío 5
 filas y 25 mapas.
 
 ### Otros ensayos (calibración MapBiomas y legado)

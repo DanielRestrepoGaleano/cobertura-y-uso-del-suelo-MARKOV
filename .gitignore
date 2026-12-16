@@ -8,5 +8,15 @@
 /datos/replacement_staging/
 /docs
 /PLAN_DE_ACCION.md
+/AGENTS.md
+/.github/modernize/
+/.venv/
+/ai_studio_code.py
+/contexto_proyecto.txt
+/exportar_contexto.py
+/terrset_ca_markov (2).py
+.pytest_cache/
+*.log
+~$*
 __pycache__/
 *.pyc
